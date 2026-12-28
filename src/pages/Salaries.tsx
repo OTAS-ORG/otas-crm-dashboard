@@ -38,6 +38,14 @@ const Salaries: React.FC = () => {
   const [selectedYear, setSelectedYear] = useState(new Date().getFullYear());
   const [showDeleteModal, setShowDeleteModal] = useState<Salary | null>(null);
 
+  const amountLines = (key: Exclude<keyof SalarySummary["totals"], "count">, prefix = "") => {
+    if (!summary) return null;
+    const amounts = summary.byCurrency?.length ? summary.byCurrency : [{ ...summary.totals, _id: "MMK" }];
+    return amounts.map(row => (
+      <span className="block" key={row._id}>{prefix}{row[key].toLocaleString()} {row._id}</span>
+    ));
+  };
+
   const fetchData = async () => {
     try {
       setLoading(true);
@@ -112,10 +120,10 @@ const Salaries: React.FC = () => {
               Total Payroll
             </p>
             <p className="text-xl font-bold text-slate-800 mt-1">
-              {summary.totals.totalNetPay.toLocaleString()} MMK
+              {amountLines("totalNetPay", "")}
             </p>
             <p className="text-xs text-slate-400 mt-0.5">
-              {summary.totals.count} employees
+              {summary.totals.count} payslips
             </p>
           </div>
           <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5">
@@ -123,7 +131,7 @@ const Salaries: React.FC = () => {
               Total Base Salary
             </p>
             <p className="text-xl font-bold text-slate-800 mt-1">
-              {summary.totals.totalBaseSalary.toLocaleString()} MMK
+              {amountLines("totalBaseSalary", "")}
             </p>
           </div>
           <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5">
@@ -131,7 +139,7 @@ const Salaries: React.FC = () => {
               Total Allowances
             </p>
             <p className="text-xl font-bold text-emerald-600 mt-1">
-              +{summary.totals.totalAllowances.toLocaleString()} MMK
+              {amountLines("totalAllowances", "+")}
             </p>
           </div>
           <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5">
@@ -139,7 +147,7 @@ const Salaries: React.FC = () => {
               Total Deductions
             </p>
             <p className="text-xl font-bold text-red-500 mt-1">
-              -{summary.totals.totalDeductions.toLocaleString()} MMK
+              {amountLines("totalDeductions", "-")}
             </p>
           </div>
         </div>
@@ -285,7 +293,7 @@ const Salaries: React.FC = () => {
                         salary.baseSalary,
                         salary.currency,
                         salary.exchangeRate,
-                      ).toLocaleString()}
+                      ).toLocaleString()} {salary.currency === "USD" && !salary.exchangeRate ? "USD" : "MMK"}
                     </td>
                     <td className="px-5 py-3.5 text-right text-emerald-600 font-medium whitespace-nowrap">
                       +
@@ -293,7 +301,7 @@ const Salaries: React.FC = () => {
                         salary.totalAllowances,
                         salary.currency,
                         salary.exchangeRate,
-                      ).toLocaleString()}
+                      ).toLocaleString()} {salary.currency === "USD" && !salary.exchangeRate ? "USD" : "MMK"}
                     </td>
                     <td className="px-5 py-3.5 text-right text-red-500 font-medium whitespace-nowrap">
                       -
@@ -301,14 +309,14 @@ const Salaries: React.FC = () => {
                         salary.totalDeductions,
                         salary.currency,
                         salary.exchangeRate,
-                      ).toLocaleString()}
+                      ).toLocaleString()} {salary.currency === "USD" && !salary.exchangeRate ? "USD" : "MMK"}
                     </td>
                     <td className="px-5 py-3.5 text-right font-bold text-slate-800 whitespace-nowrap">
                       {toMMK(
                         salary.netPay,
                         salary.currency,
                         salary.exchangeRate,
-                      ).toLocaleString()}
+                      ).toLocaleString()} {salary.currency === "USD" && !salary.exchangeRate ? "USD" : "MMK"}
                     </td>
                     <td className="px-5 py-3.5">
                       <span

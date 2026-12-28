@@ -62,6 +62,7 @@ const SalaryDetail: React.FC = () => {
   const previewRef = useRef<HTMLDivElement>(null);
 
   const [loading, setLoading] = useState(!isNew);
+  const [autoLeave, setAutoLeave] = useState(isNew);
   const [saving, setSaving] = useState(false);
   const [isEditing, setIsEditing] = useState(isNew || autoEdit);
   const [exportingPDF, setExportingPDF] = useState(false);
@@ -96,7 +97,34 @@ const SalaryDetail: React.FC = () => {
 
   const totalAllowances = Object.values(form.allowances).reduce((a, b) => a + b, 0);
   const totalDeductions = Object.values(form.deductions).reduce((a, b) => a + b, 0);
-  const totalReimbursed = (form.attachedExpenses || []).reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
+  const [saveError, setSaveError] = useState('');
+  const [quote, setQuote] = useState<{key: string; rows: AttachedExpense[]; error?: string}>();
+  const request = useMemo(() => ({
+    salaryId: isNew ? undefined : id, userId: form.userId, currency: form.currency,
+    exchangeRate: form.exchangeRate, attachedExpenses: form.attachedExpenses,
+  }), [isNew, id, form.userId, form.currency, form.exchangeRate, form.attachedExpenses]);
+  const key = JSON.stringify(request);
+  const needsQuote = isEditing && form.attachedExpenses.length > 0;
+  useEffect(() => {
+    setSaveError('');
+    setQuote(undefined);
+    if (!needsQuote) return;
+    let live = true;
+    const timer = setTimeout(() => {
+      salaryService.previewExpenses(request).then(rows => {
+        if (live) setQuote({key, rows});
+      }).catch(err => {
+        if (live) setQuote({key, rows: [], error: err.response?.data?.message || 'Unable to check expenses. Refresh and retry.'});
+      });
+    }, 200);
+    return () => { live = false; clearTimeout(timer); };
+  }, [key, request, needsQuote]);
+  const quotePending = needsQuote && key !== quote?.key;
+  const quoteError = needsQuote && !quotePending ? quote?.error : '';
+  const priced = needsQuote ? (quotePending ? [] : quote?.rows || []) : form.attachedExpenses;
+  const totalReimbursed = priced.reduce((sum, e) => sum + Number(e.amount), 0);
+  const displayCurrency = form.currency === 'USD' && !form.exchangeRate ? 'USD' : 'MMK';
+  const reimbursementDisplay = toMMK(totalReimbursed, form.currency, form.exchangeRate).toLocaleString();
   const netPay = form.baseSalary + totalAllowances + totalReimbursed - totalDeductions;
 
   // Load all users on mount
@@ -114,6 +142,7 @@ const SalaryDetail: React.FC = () => {
       setLoading(true);
       try {
         const data = await salaryService.getSalary(id);
+        setAutoLeave(false);
         setForm({
           employeeName: data.employeeName,
           employeeId: data.employeeId || '',
@@ -167,32 +196,33 @@ const SalaryDetail: React.FC = () => {
     }
   }, [form.userId]);
 
-  // Load leave summary and auto-populate unpaidLeave deduction when user/month/year changes
+
+  const [leaveError, setLeaveError] = useState(false);
+  // Existing slips retain their saved deduction until the employee or period changes.
   useEffect(() => {
-    if (form.userId && form.month && form.year) {
-      setLoadingLeaveSummary(true);
-      leaveService.getLeaveSummary(form.userId, form.month, form.year)
-        .then((summary) => {
-          setLeaveSummary(summary);
-          if (summary && isEditing) {
-            setForm((prev) => ({
-              ...prev,
-              deductions: {
-                ...prev.deductions,
-                unpaidLeave: summary.totalDeduction || 0,
-              },
-            }));
-          }
-        })
-        .catch((err) => {
-          console.error('Error fetching leave summary:', err);
-          setLeaveSummary(null);
-        })
-        .finally(() => setLoadingLeaveSummary(false));
-    } else {
-      setLeaveSummary(null);
+    let live = true;
+    setLeaveSummary(null);
+    setLeaveError(false);
+    if (!form.userId || !form.month || !form.year) {
+      setLoadingLeaveSummary(false);
+      return;
     }
+    setLoadingLeaveSummary(true);
+    leaveService.getLeaveSummary(form.userId, form.month, form.year)
+      .then(summary => { if (live) setLeaveSummary(summary); })
+      .catch(() => { if (live) setLeaveError(true); })
+      .finally(() => { if (live) setLoadingLeaveSummary(false); });
+    return () => { live = false; };
   }, [form.userId, form.month, form.year]);
+
+  const leaveMMK = leaveSummary?.totalDeduction || 0;
+  const missingRate = autoLeave && leaveMMK > 0 && form.currency === 'USD' && !(form.exchangeRate > 0);
+  useEffect(() => {
+    if (!autoLeave || !isEditing || missingRate) return;
+    const amount = form.currency === 'USD' && leaveMMK ? Math.round(leaveMMK / form.exchangeRate * 100) / 100 : leaveMMK;
+    setForm(prev => ({...prev, deductions: {...prev.deductions, unpaidLeave: amount}}));
+  }, [leaveMMK, form.currency, form.exchangeRate, missingRate, autoLeave, isEditing]);
+  const blocked = quotePending || !!quoteError || missingRate || (autoLeave && (leaveError || loadingLeaveSummary));
 
   // Combined list of expenses for the user (already attached + unreimbursed pending/approved)
   const allAvailableExpenses = useMemo(() => {
@@ -203,6 +233,7 @@ const SalaryDetail: React.FC = () => {
       category: string;
       date: string;
       status?: string;
+      currency: string;
     }[] = [];
     const seenIds = new Set<string>();
 
@@ -214,6 +245,7 @@ const SalaryDetail: React.FC = () => {
           _id: expId,
           description: att.description,
           amount: att.amount,
+          currency: form.currency,
           category: att.category,
           date: att.date || '',
           status: (typeof att.expenseId === 'object' ? (att.expenseId as any)?.status : undefined) || 'Approved',
@@ -228,6 +260,7 @@ const SalaryDetail: React.FC = () => {
           _id: exp._id,
           description: exp.description,
           amount: exp.amount,
+          currency: exp.currency,
           category: exp.category,
           date: exp.date,
           status: exp.status,
@@ -236,7 +269,7 @@ const SalaryDetail: React.FC = () => {
     });
 
     return list;
-  }, [form.attachedExpenses, unreimbursedExpenses]);
+  }, [form.attachedExpenses, form.currency, unreimbursedExpenses]);
 
   const isExpenseSelected = (expenseId: string) => {
     return (form.attachedExpenses || []).some((e) => {
@@ -289,6 +322,7 @@ const SalaryDetail: React.FC = () => {
   };
 
   const handleUserChange = (selectedUserId: string) => {
+    setAutoLeave(true);
     const selectedUser = users.find(u => u._id === selectedUserId);
     if (!selectedUser) {
       setForm(prev => ({
@@ -321,15 +355,17 @@ const SalaryDetail: React.FC = () => {
   };
 
   const updateDeduction = (key: string, value: string) => {
+    if (key === 'unpaidLeave') setAutoLeave(false);
     setForm({ ...form, deductions: { ...form.deductions, [key]: parseFloat(value) || 0 } });
   };
 
   const handleSave = async () => {
     const finalEmployeeName = form.employeeName.trim() || users.find(u => u._id === form.userId)?.fullName || users.find(u => u._id === form.userId)?.username || '';
-    if (!finalEmployeeName) return;
+    if (!finalEmployeeName || blocked) return;
+    setSaveError('');
     try {
       setSaving(true);
-      const payload = { ...form, employeeName: finalEmployeeName };
+      const payload = { ...form, expectedReimbursement: totalReimbursed, employeeName: finalEmployeeName };
       if (isNew) {
         const created = await salaryService.createSalary(payload);
         navigate(`/salaries/${created._id}`, { replace: true });
@@ -360,7 +396,7 @@ const SalaryDetail: React.FC = () => {
         setIsEditing(false);
       }
     } catch (error) {
-      console.error('Error saving salary:', error);
+      setSaveError((error as any)?.response?.data?.message || 'Could not save payroll. Please retry.');
     } finally {
       setSaving(false);
     }
@@ -472,9 +508,10 @@ const SalaryDetail: React.FC = () => {
           )}
           {isEditing && (
             <>
+              <span role="status" className="text-xs text-rose-600">{quotePending ? 'Checking reimbursements…' : quoteError || saveError || (missingRate ? 'Enter the USD exchange rate for unpaid leave.' : leaveError ? 'Leave summary unavailable. Refresh to retry.' : '')}</span>
               <button
                 onClick={handleSave}
-                disabled={saving}
+                disabled={saving || blocked}
                 className="flex items-center gap-2 px-5 py-2 bg-primary text-white text-sm font-medium rounded-xl hover:bg-primary/90 disabled:opacity-50 transition-colors shadow-sm cursor-pointer"
               >
                 <Save className="w-4 h-4" />
@@ -536,9 +573,9 @@ const SalaryDetail: React.FC = () => {
           <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6">
             <h2 className="font-semibold text-slate-800 mb-4">Period & Salary</h2>
             <div className="grid grid-cols-3 gap-4">
-              <FormInput isEditing={isEditing} label="Month" value={form.month} onChange={(e: any) => setForm({ ...form, month: parseInt(e.target.value) })}
+              <FormInput isEditing={isEditing} label="Month" value={form.month} onChange={(e: any) => { setAutoLeave(true); setForm({ ...form, month: parseInt(e.target.value) }); }}
                 options={MONTHS.map((m, i) => ({ value: i + 1, label: m }))} />
-              <FormInput isEditing={isEditing} label="Year" value={form.year} onChange={(e: any) => setForm({ ...form, year: parseInt(e.target.value) })} type="number" />
+              <FormInput isEditing={isEditing} label="Year" value={form.year} onChange={(e: any) => { setAutoLeave(true); setForm({ ...form, year: parseInt(e.target.value) }); }} type="number" />
               <FormInput isEditing={isEditing} label="Base Salary" value={form.baseSalary} onChange={(e: any) => setForm({ ...form, baseSalary: parseFloat(e.target.value) || 0 })} type="number" />
               <FormInput isEditing={isEditing} label="Currency" value={form.currency} onChange={(e: any) => setForm({ ...form, currency: e.target.value })}
                 options={[{ value: 'MMK', label: 'MMK' }, { value: 'USD', label: 'USD' }]} />
@@ -617,6 +654,7 @@ const SalaryDetail: React.FC = () => {
                 <div className="max-h-56 overflow-y-auto space-y-2 pr-1 divide-y divide-slate-100">
                   {allAvailableExpenses.map((exp) => {
                     const isSelected = isExpenseSelected(exp._id);
+                    const converted = priced.find(e => (typeof e.expenseId === 'object' ? e.expenseId._id : e.expenseId) === exp._id);
                     return (
                       <div
                         key={exp._id}
@@ -652,7 +690,7 @@ const SalaryDetail: React.FC = () => {
                           </div>
                         </div>
                         <div className="text-right shrink-0 font-bold text-xs text-slate-800">
-                          +{Number(exp.amount).toLocaleString()} MMK
+                          {isSelected ? (converted ? '+' + converted.amount.toLocaleString() + ' ' + form.currency : '—') : '+' + exp.amount.toLocaleString() + ' ' + exp.currency}
                         </div>
                       </div>
                     );
@@ -666,7 +704,7 @@ const SalaryDetail: React.FC = () => {
                     <span>items</span>
                   </div>
                   <span className="font-bold text-blue-600">
-                    +{totalReimbursed.toLocaleString()} MMK
+                    +{reimbursementDisplay} {displayCurrency}
                   </span>
                 </div>
               </div>
@@ -762,7 +800,7 @@ const SalaryDetail: React.FC = () => {
                 </div>
 
                 <div className="text-[11px] text-slate-500 bg-rose-50/50 border border-rose-100 p-2.5 rounded-xl">
-                  💡 Total leave deduction of <strong>{leaveSummary.totalDeduction.toLocaleString()} MMK</strong> for this month has been automatically populated into the <strong>Unpaid Leave</strong> deduction field below.
+                  💡 Total leave deduction of <strong>{leaveSummary.totalDeduction.toLocaleString()} MMK</strong> for this month. {autoLeave ? 'Applied automatically in salary currency.' : 'Using the saved or manually entered amount.'}
                 </div>
               </div>
             )}
@@ -805,18 +843,18 @@ const SalaryDetail: React.FC = () => {
             <div className="flex justify-between items-center text-xs text-slate-500">
               <span>Salary Cost (Base + Allowances - Deductions):</span>
               <span className="font-medium text-slate-700">
-                {toMMK(form.baseSalary + totalAllowances - totalDeductions, form.currency, form.exchangeRate).toLocaleString()} MMK
+                {toMMK(form.baseSalary + totalAllowances - totalDeductions, form.currency, form.exchangeRate).toLocaleString()} {displayCurrency}
               </span>
             </div>
             {totalReimbursed > 0 && (
               <div className="flex justify-between items-center text-xs text-blue-600">
                 <span>+ Expense Reimbursement:</span>
-                <span className="font-medium">+{totalReimbursed.toLocaleString()} MMK</span>
+                <span className="font-medium">+{reimbursementDisplay} {displayCurrency}</span>
               </div>
             )}
             <div className="pt-2 border-t border-slate-100 flex justify-between items-center text-lg font-bold">
               <span className="text-slate-800">Net Pay (Take-Home):</span>
-              <span className="text-primary">{toMMK(netPay, form.currency, form.exchangeRate).toLocaleString()} MMK</span>
+              <span className="text-primary">{blocked ? '—' : toMMK(netPay, form.currency, form.exchangeRate).toLocaleString() + ' ' + displayCurrency}</span>
             </div>
           </div>
         </div>
@@ -830,7 +868,7 @@ const SalaryDetail: React.FC = () => {
                 <>
                   <button
                     onClick={handleDownloadPDF}
-                    disabled={exportingPDF || exportingImage}
+                    disabled={blocked || exportingPDF || exportingImage}
                     className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-600 bg-white border border-slate-200 rounded-xl hover:bg-slate-50 transition-colors disabled:opacity-50"
                   >
                     <Download className="w-3.5 h-3.5" />
@@ -838,7 +876,7 @@ const SalaryDetail: React.FC = () => {
                   </button>
                   <button
                     onClick={handleDownloadImage}
-                    disabled={exportingPDF || exportingImage}
+                    disabled={blocked || exportingPDF || exportingImage}
                     className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-600 bg-white border border-slate-200 rounded-xl hover:bg-slate-50 transition-colors disabled:opacity-50"
                   >
                     <Printer className="w-3.5 h-3.5" />
@@ -903,7 +941,7 @@ const SalaryDetail: React.FC = () => {
                 <thead>
                   <tr style={{ borderBottom: '2px solid #e2e8f0' }}>
                     <th style={{ textAlign: 'left', padding: '8px 0', color: '#64748b', fontWeight: 600, fontSize: '0.75rem', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Description</th>
-                    <th style={{ textAlign: 'right', padding: '8px 0', color: '#64748b', fontWeight: 600, fontSize: '0.75rem', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Amount (MMK)</th>
+                    <th style={{ textAlign: 'right', padding: '8px 0', color: '#64748b', fontWeight: 600, fontSize: '0.75rem', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Amount ({displayCurrency})</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -921,7 +959,7 @@ const SalaryDetail: React.FC = () => {
               </table>
               <div style={{ display: 'flex', justifyContent: 'space-between', padding: '10px 0 0', marginTop: '4px', borderTop: '2px solid #059669', fontWeight: 700, color: '#059669', fontSize: '0.9rem' }}>
                 <span>Total Earnings</span>
-                <span>{toMMK(form.baseSalary + totalAllowances, form.currency, form.exchangeRate).toLocaleString()} MMK</span>
+                <span>{toMMK(form.baseSalary + totalAllowances, form.currency, form.exchangeRate).toLocaleString()} {displayCurrency}</span>
               </div>
             </div>
 
@@ -934,7 +972,7 @@ const SalaryDetail: React.FC = () => {
                     <thead>
                       <tr style={{ borderBottom: '2px solid #e2e8f0' }}>
                         <th style={{ textAlign: 'left', padding: '8px 0', color: '#64748b', fontWeight: 600, fontSize: '0.75rem', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Description</th>
-                        <th style={{ textAlign: 'right', padding: '8px 0', color: '#64748b', fontWeight: 600, fontSize: '0.75rem', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Amount (MMK)</th>
+                        <th style={{ textAlign: 'right', padding: '8px 0', color: '#64748b', fontWeight: 600, fontSize: '0.75rem', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Amount ({displayCurrency})</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -948,7 +986,7 @@ const SalaryDetail: React.FC = () => {
                   </table>
                   <div style={{ display: 'flex', justifyContent: 'space-between', padding: '10px 0 0', marginTop: '4px', borderTop: '2px solid #dc2626', fontWeight: 700, color: '#dc2626', fontSize: '0.9rem' }}>
                     <span>Total Deductions</span>
-                    <span>{toMMK(totalDeductions, form.currency, form.exchangeRate).toLocaleString()} MMK</span>
+                    <span>{toMMK(totalDeductions, form.currency, form.exchangeRate).toLocaleString()} {displayCurrency}</span>
                   </div>
                 </>
               ) : (
@@ -966,18 +1004,18 @@ const SalaryDetail: React.FC = () => {
                   <thead>
                     <tr style={{ borderBottom: '2px solid #e2e8f0' }}>
                       <th style={{ textAlign: 'left', padding: '8px 0', color: '#64748b', fontWeight: 600, fontSize: '0.75rem', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Description</th>
-                      <th style={{ textAlign: 'right', padding: '8px 0', color: '#64748b', fontWeight: 600, fontSize: '0.75rem', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Amount (MMK)</th>
+                      <th style={{ textAlign: 'right', padding: '8px 0', color: '#64748b', fontWeight: 600, fontSize: '0.75rem', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Amount ({displayCurrency})</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {form.attachedExpenses.map((exp, idx) => (
+                    {priced.map((exp, idx) => (
                       <tr key={idx} style={{ borderBottom: '1px solid #f1f5f9' }}>
                         <td style={{ padding: '8px 0', color: '#475569' }}>
                           <span>{exp.description}</span>
                           <span style={{ fontSize: '0.7rem', color: '#94a3b8', marginLeft: '6px' }}>({exp.category})</span>
                         </td>
                         <td style={{ padding: '8px 0', textAlign: 'right', color: '#334155' }}>
-                          +{Number(exp.amount).toLocaleString()}
+                          +{toMMK(exp.amount, form.currency, form.exchangeRate).toLocaleString()}
                         </td>
                       </tr>
                     ))}
@@ -985,7 +1023,7 @@ const SalaryDetail: React.FC = () => {
                 </table>
                 <div style={{ display: 'flex', justifyContent: 'space-between', padding: '10px 0 0', marginTop: '4px', borderTop: '2px solid #2563eb', fontWeight: 700, color: '#2563eb', fontSize: '0.9rem' }}>
                   <span>Total Reimbursements</span>
-                  <span>+{totalReimbursed.toLocaleString()} MMK</span>
+                  <span>+{reimbursementDisplay} {displayCurrency}</span>
                 </div>
               </div>
             )}
@@ -997,11 +1035,11 @@ const SalaryDetail: React.FC = () => {
                   <span style={{ fontSize: '1.125rem', fontWeight: 700, color: '#1e293b' }}>Net Pay (Take-Home)</span>
                   {totalReimbursed > 0 && (
                     <span style={{ fontSize: '0.75rem', color: '#64748b', display: 'block', marginTop: '2px' }}>
-                      Salary: {toMMK(form.baseSalary + totalAllowances - totalDeductions, form.currency, form.exchangeRate).toLocaleString()} + Reimbursement: {totalReimbursed.toLocaleString()}
+                      Salary: {toMMK(form.baseSalary + totalAllowances - totalDeductions, form.currency, form.exchangeRate).toLocaleString()} + Reimbursement: {reimbursementDisplay}
                     </span>
                   )}
                 </div>
-                <span style={{ fontSize: '1.25rem', fontWeight: 700, color: '#3b82f6' }}>{toMMK(netPay, form.currency, form.exchangeRate).toLocaleString()} MMK</span>
+                <span style={{ fontSize: '1.25rem', fontWeight: 700, color: '#3b82f6' }}>{blocked ? '—' : toMMK(netPay, form.currency, form.exchangeRate).toLocaleString() + ' ' + displayCurrency}</span>
               </div>
             </div>
 

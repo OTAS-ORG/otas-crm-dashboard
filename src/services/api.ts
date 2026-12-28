@@ -646,6 +646,10 @@ export const ticketService = {
 };
 
 export const salaryService = {
+  previewExpenses: async (data: Pick<Salary, 'userId' | 'currency' | 'exchangeRate' | 'attachedExpenses'> & { salaryId?: string }) => {
+    const response = await api.post<ApiResponse<NonNullable<Salary['attachedExpenses']>>>('/salaries/reimbursement-preview', data);
+    return response.data.data;
+  },
   getSalaries: async (params?: {
     search?: string;
     status?: string;

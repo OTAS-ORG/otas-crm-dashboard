@@ -1,3 +1,4 @@
+import { useAuth } from '../context/AuthContext';
 import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { leaveService, userManagementService } from '../services/api';
@@ -22,6 +23,8 @@ const MONTH_NAMES = [
 ];
 
 const Leaves: React.FC = () => {
+  const { user } = useAuth();
+  const canEditRates = user?.role === 'Admin' || user?.departments?.includes('Finance');
   const currentDate = new Date();
   const [selectedMonth, setSelectedMonth] = useState<number>(currentDate.getMonth() + 1);
   const [selectedYear, setSelectedYear] = useState<number>(currentDate.getFullYear());
@@ -207,7 +210,7 @@ const Leaves: React.FC = () => {
           halfDaySession: formData.halfDaySession,
           category: formData.category,
           status: formData.status,
-          deductionAmount: Number(formData.deductionAmount) || 0,
+          ...(canEditRates ? { deductionAmount: formData.deductionAmount } : {}),
           reason: formData.reason,
         });
       } else {
@@ -219,7 +222,7 @@ const Leaves: React.FC = () => {
           halfDaySession: formData.halfDaySession,
           category: formData.category,
           status: formData.status,
-          deductionAmount: Number(formData.deductionAmount) || 0,
+          ...(canEditRates ? { deductionAmount: formData.deductionAmount } : {}),
           reason: formData.reason,
         });
       }
@@ -339,7 +342,7 @@ const Leaves: React.FC = () => {
                 Salary Deductions
               </p>
               <h3 className="text-2xl font-extrabold text-rose-600 mt-1">
-                {totalDeductions.toLocaleString()} <span className="text-xs font-medium text-slate-500">MMK</span>
+                {canEditRates ? totalDeductions.toLocaleString() + ' MMK' : 'Private'}
               </h3>
             </div>
             <div className="w-11 h-11 rounded-xl bg-rose-50 border border-rose-100 flex items-center justify-center text-rose-600">
@@ -506,7 +509,7 @@ const Leaves: React.FC = () => {
                         </span>
                       </td>
                       <td className="px-5 py-3.5">
-                        {leave.deductionAmount > 0 ? (
+                        {!canEditRates ? 'Private' : leave.deductionAmount > 0 ? (
                           <span className="font-bold text-rose-600">
                             -{leave.deductionAmount.toLocaleString()} MMK
                           </span>
@@ -602,6 +605,7 @@ const Leaves: React.FC = () => {
                   </label>
                   <select
                     value={formData.userId}
+                    disabled={!!editingLeave}
                     onChange={(e) => handleUserChange(e.target.value)}
                     className="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary bg-white text-slate-800"
                     required
@@ -729,8 +733,8 @@ const Leaves: React.FC = () => {
                   </div>
                 </div>
 
-                {/* Deduction Amount */}
-                <div>
+                {/* Salary policy stays on the server for staff. */}
+                {!canEditRates ? <p className="text-sm text-slate-500">Payroll calculates unpaid leave automatically when saved.</p> : <div>
                   <div className="flex items-center justify-between mb-1">
                     <label className="text-xs font-semibold text-slate-700">
                       Salary Deduction Amount (MMK)
@@ -741,7 +745,7 @@ const Leaves: React.FC = () => {
                   </div>
                   <input
                     type="number"
-                    value={formData.deductionAmount || ''}
+                    min="0" step="any" disabled={formData.category !== 'Unpaid'} value={formData.deductionAmount ?? 0}
                     onChange={(e) => setFormData({ ...formData, deductionAmount: parseFloat(e.target.value) || 0 })}
                     placeholder="0"
                     className="w-full px-3 py-2 text-sm font-semibold border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary bg-white text-slate-800"
@@ -751,7 +755,7 @@ const Leaves: React.FC = () => {
                       ? 'Calculated from user leave deduction policy or Base Salary / 30. You can manually adjust if needed.'
                       : 'Paid leaves do not incur salary deduction (0 MMK).'}
                   </p>
-                </div>
+                </div>}
 
                 {/* Reason */}
                 <div>

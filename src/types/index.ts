@@ -488,6 +488,7 @@ export interface Salary {
 }
 
 export interface SalarySummary {
+  byCurrency?: (SalarySummary['totals'] & { _id: 'MMK' | 'USD' })[];
   _id: { month: number; year: number };
   salaries: Salary[];
   totals: { count: number; totalBaseSalary: number; totalAllowances: number; totalDeductions: number; totalNetPay: number };
