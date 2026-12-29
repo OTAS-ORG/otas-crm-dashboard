@@ -73,11 +73,16 @@ export interface ClientDashboardData {
 
 export type DiscountType = 'none' | 'fixed' | 'percent';
 
+export const hardwareUnits = ['Pcs', 'Set', 'Box', 'Pair'] as const;
+
 export interface InvoiceItem {
   _id?: string;
   description: string;
   quantity?: number;
   unitPrice?: number;
+  unitType?: typeof hardwareUnits[number];
+  warranty?: string;
+  serialNumber?: string;
   originalAmount?: number;
   isFoc?: boolean;
   discountType?: DiscountType;
@@ -100,7 +105,7 @@ export interface PaymentDetail {
 }
 
 export type InvoiceStatus = 'Draft' | 'Sent' | 'Paid' | 'Cancelled';
-export type InvoiceType = 'customize_project' | 'service_fee';
+export type InvoiceType = 'customize_project' | 'service_fee' | 'hardware_sale';
 export type ServiceFeeType = 'server' | 'domain' | 'maintenance';
 
 export interface Invoice {

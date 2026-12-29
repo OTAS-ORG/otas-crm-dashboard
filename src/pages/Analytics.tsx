@@ -58,10 +58,12 @@ const PIPELINE_COLORS: Record<string, string> = {
 };
 const TYPE_LABELS: Record<string, string> = {
   customize_project: "Customize Project",
+  hardware_sale: "Hardware Sales",
   service_fee: "Server/Domain/Maintenance Fee",
 };
 const TYPE_COLORS: Record<string, string> = {
   customize_project: "bg-indigo-500",
+  hardware_sale: "bg-teal-500",
   service_fee: "bg-amber-500",
 };
 const TICKET_STATUS_COLORS: Record<string, string> = {

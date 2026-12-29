@@ -10,6 +10,8 @@ import {
   formatDiscountLabel,
   formatMoney,
   getItemOriginalAmount,
+  hardwareAmount,
+  hardwareError,
   hydrateInvoiceItem,
   type InvoiceCurrency,
 } from "../utils/invoicePricing";
@@ -28,6 +30,7 @@ import {
   Tag,
   Gift,
 } from "lucide-react";
+import { HardwareFields, HardwareNotes, HardwareTotals } from "../components/HardwareFields";
 import InvoiceTypePicker from "../components/InvoiceTypePicker";
 import type { InvoiceType, ServiceFeeType } from "../types";
 
@@ -46,31 +49,12 @@ const PaidSeal: React.FC = () => (
   />
 );
 
-const createEmptyItem = (type: InvoiceType | null): InvoiceItem =>
-  type === "service_fee"
-    ? {
-        description: "",
-        originalAmount: 0,
-        isFoc: false,
-        discountType: "none",
-        discountValue: 0,
-        discountAmount: 0,
-        discountReason: "",
-        amount: 0,
-        startDate: "",
-        endDate: "",
-      }
-    : {
-        description: "",
-        paymentTerm: "",
-        originalAmount: 0,
-        isFoc: false,
-        discountType: "none",
-        discountValue: 0,
-        discountAmount: 0,
-        discountReason: "",
-        amount: 0,
-      };
+const createEmptyItem = (type: InvoiceType | null): InvoiceItem => {
+  const base = { description: "", originalAmount: 0, amount: 0, discountType: "none" as const };
+  if (type === "hardware_sale") return { ...base, quantity: 1, unitType: "Pcs" };
+  if (type === "service_fee") return { ...base, startDate: "", endDate: "" };
+  return { ...base, paymentTerm: "" };
+};
 
 const buildEditDataFromInvoice = (invData: Invoice) => {
   const currency: InvoiceCurrency = invData.currency === "USD" ? "USD" : "MMK";
@@ -131,6 +115,8 @@ const InvoiceDetail: React.FC = () => {
   const [invoiceType, setInvoiceType] = useState<InvoiceType | null>(
     isNew ? null : "customize_project",
   );
+  const isHardware = invoiceType === "hardware_sale";
+  const [saveError, setSaveError] = useState("");
   const [serviceType, setServiceType] = useState<ServiceFeeType>("server");
 
   // Modal State
@@ -207,7 +193,10 @@ const InvoiceDetail: React.FC = () => {
     items: InvoiceItem[],
     currency: InvoiceCurrency = editData.currency === "USD" ? "USD" : "MMK",
   ) => {
-    const recalculated = items.map((item) => calculateItemPricing(item, currency));
+    const recalculated = items.map(item => calculateItemPricing(
+      isHardware ? { ...item, originalAmount: hardwareAmount(item, currency), amount: 0 } : item,
+      currency,
+    ));
     const totalAmount = recalculated.reduce((sum, item) => sum + (item.amount || 0), 0);
     return { recalculated, totalAmount };
   };
@@ -290,9 +279,23 @@ const InvoiceDetail: React.FC = () => {
     try {
       setSaving(true);
       const currency: InvoiceCurrency = editData.currency === "USD" ? "USD" : "MMK";
-      const filteredItems = (editData.items || [])
-        .filter((i: InvoiceItem) => i.description.trim())
-        .map((i: InvoiceItem) => calculateItemPricing(i, currency));
+      setSaveError("");
+      if (isHardware) {
+        if (currency === "USD" && !(editData.exchangeRate > 0)) {
+          setSaveError("Enter the USD exchange rate for payment in MMK.");
+          return;
+        }
+        const error = !editData.companyName.trim()
+          ? "Enter a company name."
+          : hardwareError(editData.items, currency);
+        if (error) {
+          setSaveError(error);
+          return;
+        }
+      }
+      const { recalculated: filteredItems } = recalcItemsWithCurrency(
+        editData.items.filter((item: InvoiceItem) => item.description.trim()), currency,
+      );
 
       const calculatedTotals = calculateInvoiceTotals({
         items: filteredItems,
@@ -342,6 +345,7 @@ const InvoiceDetail: React.FC = () => {
       }
       setIsEditing(false);
     } catch (error) {
+      setSaveError("Unable to save this invoice. Check the details and try again.");
       console.error("Error saving invoice:", error);
     } finally {
       setSaving(false);
@@ -349,6 +353,7 @@ const InvoiceDetail: React.FC = () => {
   };
 
   const handleCancelEdit = () => {
+    setSaveError("");
     if (isNew) {
       navigate("/invoices");
       return;
@@ -434,6 +439,11 @@ const InvoiceDetail: React.FC = () => {
   const displayData = isNew || isEditing ? editData : invoice || editData;
   const displayCurrency: InvoiceCurrency =
     displayData.currency === "USD" ? "USD" : "MMK";
+  const columns = isHardware
+    ? ["PRODUCT", "QTY", "UNIT PRICE", "TOTAL (" + displayCurrency + ")"]
+    : invoiceType === "service_fee"
+      ? ["DESCRIPTION", "START", "END", displayCurrency]
+      : ["DESCRIPTION", "PAYMENT TERM", displayCurrency];
   const totals = calculateInvoiceTotals({
     items: displayData.items,
     amount: displayData.amount,
@@ -759,7 +769,7 @@ const InvoiceDetail: React.FC = () => {
                     <div className="p-3 bg-slate-50/60 rounded-xl border border-slate-100">
                       <div className="flex items-center justify-between mb-3">
                         <h3 className="text-xs font-bold text-slate-700">
-                          {invoiceType === "service_fee"
+                          {isHardware ? "Products" : invoiceType === "service_fee"
                             ? "Service Details"
                             : "Service Items"}
                         </h3>
@@ -767,7 +777,7 @@ const InvoiceDetail: React.FC = () => {
                           onClick={addItem}
                           className="inline-flex items-center px-2 py-1 rounded text-[10px] font-bold text-indigo-600 bg-indigo-100 hover:bg-indigo-200 gap-1"
                         >
-                          <Plus size={10} /> Add Item
+                          <Plus size={10} /> {isHardware ? "Add Product" : "Add Item"}
                         </button>
                       </div>
                       <div className="space-y-2.5">
@@ -781,10 +791,10 @@ const InvoiceDetail: React.FC = () => {
                               key={i}
                               className="flex gap-2 items-start p-2.5 bg-white rounded-lg border border-slate-100"
                             >
-                              <div className="flex-1 space-y-2">
+                              <div className="min-w-0 flex-1 space-y-2">
                                 <input
                                   type="text"
-                                  placeholder="Description"
+                                  placeholder={isHardware ? "Product name / description" : "Description"}
                                   className="w-full border border-slate-200 rounded px-2 py-1.5 text-xs"
                                   value={item.description}
                                   onChange={(e) =>
@@ -795,7 +805,10 @@ const InvoiceDetail: React.FC = () => {
                                     )
                                   }
                                 />
-                                {invoiceType === "service_fee" ? (
+                                {isHardware ? (
+                                  <HardwareFields item={item} currency={editCurrency}
+                                    onChange={(field, value) => handleItemChange(i, field, value)} />
+                                ) : invoiceType === "service_fee" ? (
                                   <div className="flex gap-2">
                                     <div className="flex-1">
                                       <label className="text-[9px] text-slate-400 font-medium mb-0.5 block">
@@ -996,6 +1009,10 @@ const InvoiceDetail: React.FC = () => {
                                             {formatMoney(computed.amount, editCurrency)}
                                           </span>
                                         </>
+                                      ) : isHardware ? (
+                                        <span className="font-bold text-teal-700">
+                                          Total {formatMoney(computed.amount, editCurrency)}
+                                        </span>
                                       ) : null}
                                     </div>
                                   </div>
@@ -1020,7 +1037,8 @@ const InvoiceDetail: React.FC = () => {
                                 </div>
                               </div>
                               <button
-                                onClick={() => removeItem(i)}
+                                aria-label={isHardware ? `Remove product ${i + 1}` : `Remove item ${i + 1}`}
+                              onClick={() => removeItem(i)}
                                 className="p-1 text-red-400 hover:text-red-600 mt-1"
                               >
                                 <Trash2 size={14} />
@@ -1332,6 +1350,7 @@ const InvoiceDetail: React.FC = () => {
                       </div>
                     </div>
 
+                    {saveError && <p role="alert" className="text-xs font-medium text-red-600">{saveError}</p>}
                     {/* Save/Cancel */}
                     <div className="flex gap-3 pt-2">
                       <button
@@ -1416,7 +1435,7 @@ const InvoiceDetail: React.FC = () => {
 
                     <div className="p-3 bg-slate-50/60 rounded-xl border border-slate-100">
                       <h3 className="text-xs font-bold text-slate-700 mb-2">
-                        Service Items
+                        {isHardware ? "Products" : "Service Items"}
                       </h3>
                       {displayData.items
                         ?.filter((i: InvoiceItem) => i.description)
@@ -1446,9 +1465,16 @@ const InvoiceDetail: React.FC = () => {
                                     </span>
                                   )}
                                 </div>
-                                <p className="text-[10px] text-slate-400">
-                                  {item.paymentTerm || "-"}
-                                </p>
+                                {isHardware ? (
+                                    <>
+                                      <p className="text-xs text-slate-500">
+                                        {item.quantity} {item.unitType} × {formatMoney(item.unitPrice ?? 0, displayCurrency)}
+                                      </p>
+                                      <HardwareNotes item={item} />
+                                    </>
+                                  ) : (
+                                    <p className="text-[10px] text-slate-400">{item.paymentTerm || "-"}</p>
+                                  )}
                                 {!computed.isFoc && (computed.discountAmount || 0) > 0 && (
                                   <p className="text-[10px] text-rose-500 font-medium">
                                     Discount: -{itemDiscMeta}
@@ -1658,7 +1684,7 @@ const InvoiceDetail: React.FC = () => {
                         id="document-preview"
                         className="relative bg-white print-surface"
                         style={{
-                          padding: "40px",
+                          padding: "40px 40px 0",
                           fontFamily: "'Poppins', sans-serif",
                           width: "800px",
                           minWidth: "800px",
@@ -1696,7 +1722,7 @@ const InvoiceDetail: React.FC = () => {
                                 margin: "2px 0 0",
                               }}
                             >
-                              for the billing period
+                              {isHardware ? "Hardware Sales" : "for the billing period"}
                             </p>
                           </div>
                           <div
@@ -1842,7 +1868,7 @@ const InvoiceDetail: React.FC = () => {
                               </span>
                               <span style={{ fontWeight: 600 }}>
                                 {" "}
-                                - {formatDate(invoice?.paymentDetails?.dateTime || displayData.date)}
+                                - {formatDate(viewMode === "customer" ? invoice?.paymentDetails?.dateTime || displayData.date : displayData.date)}
                               </span>
                             </div>
                             {viewMode !== "customer" && displayData.dueDate && (
@@ -1959,27 +1985,8 @@ const InvoiceDetail: React.FC = () => {
                         >
                           <thead>
                             <tr>
-                              {(invoiceType === "service_fee"
-                                ? [
-                                  "DESCRIPTION",
-                                  "START",
-                                  "END",
-                                  displayData.currency === "USD"
-                                    ? "USD"
-                                    : "MMK",
-                                ]
-                                : [
-                                  "DESCRIPTION",
-                                  "PAYMENT TERM",
-                                  displayData.currency === "USD"
-                                    ? "USD"
-                                    : "MMK",
-                                ]
-                              ).map((h, i) => {
-                                const isLast =
-                                  invoiceType === "service_fee"
-                                    ? i === 3
-                                    : i === 2;
+                              {columns.map((h, i) => {
+                                const isLast = i === columns.length - 1;
                                 return (
                                   <th
                                     key={h}
@@ -2035,7 +2042,8 @@ const InvoiceDetail: React.FC = () => {
                                         lineHeight: 1.5,
                                       }}
                                     >
-                                      <div>{item.description}</div>
+                                      <div style={{ overflowWrap: "anywhere" }}>{item.description}</div>
+                                      {isHardware && <HardwareNotes item={item} />}
                                       {!computed.isFoc &&
                                         (computed.discountAmount || 0) > 0 && (
                                           <div
@@ -2049,7 +2057,16 @@ const InvoiceDetail: React.FC = () => {
                                           </div>
                                         )}
                                     </td>
-                                    {invoiceType === "service_fee" ? (
+                                    {isHardware ? (
+                                      <>
+                                        <td style={{ padding: "14px 12px", fontSize: "12px", verticalAlign: "top", whiteSpace: "nowrap", borderBottom: "1px solid #e5e7eb" }}>
+                                          {item.quantity} {item.unitType}
+                                        </td>
+                                        <td style={{ padding: "14px 12px", fontSize: "12px", verticalAlign: "top", whiteSpace: "nowrap", borderBottom: "1px solid #e5e7eb" }}>
+                                          {formatMoney(item.unitPrice ?? 0, displayCurrency)}
+                                        </td>
+                                      </>
+                                    ) : invoiceType === "service_fee" ? (
                                       <>
                                         <td
                                           style={{
@@ -2186,9 +2203,7 @@ const InvoiceDetail: React.FC = () => {
                               ).length === 0) && (
                                 <tr>
                                   <td
-                                    colSpan={
-                                      invoiceType === "service_fee" ? 4 : 3
-                                    }
+                                    colSpan={columns.length}
                                     style={{
                                       padding: "20px 12px",
                                       fontSize: "12px",
@@ -2209,7 +2224,15 @@ const InvoiceDetail: React.FC = () => {
                         </table>
 
                         {/* Total */}
-                        {displayCurrency === "USD" ? (
+                        {isHardware ? (
+                          <HardwareTotals
+                            currency={displayCurrency}
+                            exchangeRate={displayData.exchangeRate}
+                            charges={displayData.additionalCharges}
+                            totals={totals}
+                            discountLabel={invoiceDiscountMeta}
+                          />
+                        ) : displayCurrency === "USD" ? (
                           <div style={{ marginTop: "40px" }}>
                             {invoiceDiscountAmount > 0 && (
                               <>
@@ -2474,19 +2497,13 @@ const InvoiceDetail: React.FC = () => {
                           </div>
                         )}
 
-                        <div
-                          style={{
-                            position: "absolute",
-                            bottom: 0,
-                            width: "100%",
-                          }}
-                        >
+                        <div data-pdf-block style={{ marginTop: "auto", paddingTop: "24px" }}>
                           {/* Payment Methods + PAID Seal */}
                           <div
                             style={{
                               marginTop: "auto",
                               marginLeft: "-40px",
-                              marginRight: "40px",
+                              marginRight: "-40px",
                               padding: "16px 40px 20px",
                               backgroundColor: "#f8fafc",
                               borderTop: "1px solid #e2e8f0",

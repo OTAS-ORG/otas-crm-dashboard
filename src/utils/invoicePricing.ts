@@ -180,3 +180,29 @@ export const formatDiscountLabel = (
   }
   return parts.join(' — ');
 };
+
+export const hardwareAmount = (item: InvoiceItem, currency: InvoiceCurrency) => {
+  const scale = currency === 'USD' ? 100 : 1;
+  return Math.round((item.unitPrice ?? 0) * scale) * (item.quantity ?? 0) / scale;
+};
+
+export const hardwareError = (items: InvoiceItem[], currency: InvoiceCurrency): string => {
+  if (!items.length) return 'Add at least one product.';
+  for (const [index, item] of items.entries()) {
+    const prefix = `Product ${index + 1}: `;
+    if (!item.description.trim()) return prefix + 'Enter a product name.';
+    if (!Number.isSafeInteger(item.quantity) || (item.quantity ?? 0) < 1) {
+      return prefix + 'Quantity must be a positive whole number.';
+    }
+    const price = item.unitPrice;
+    if (price === undefined || !Number.isFinite(price) || price < 0 || roundMoney(price, currency) !== price) {
+      return prefix + (currency === 'USD'
+        ? 'Enter a non-negative price with up to two decimal places.'
+        : 'Enter a non-negative whole number for the price in MMK.');
+    }
+    if (hardwareAmount(item, currency) > Number.MAX_SAFE_INTEGER / (currency === 'USD' ? 100 : 1)) {
+      return prefix + 'Product total is too large.';
+    }
+  }
+  return '';
+};

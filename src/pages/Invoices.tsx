@@ -10,16 +10,16 @@ const Invoices: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
-  const [typeFilter, setTypeFilter] = useState('');
+  const [typeFilter, setTypeFilter] = useState<Invoice['type'] | ''>('');
 
   const fetchInvoices = async () => {
     try {
       setLoading(true);
-      const params: any = {};
-      if (searchQuery) params.search = searchQuery;
-      if (statusFilter) params.status = statusFilter;
-      if (typeFilter) params.type = typeFilter;
-      const data = await invoiceService.getInvoices(params);
+      const data = await invoiceService.getInvoices({
+        search: searchQuery || undefined,
+        status: statusFilter || undefined,
+        type: typeFilter || undefined,
+      });
       setInvoices(data);
     } catch (error) {
       console.error('Error fetching invoices:', error);
@@ -99,10 +99,11 @@ const Invoices: React.FC = () => {
           <select
             className="pl-10 pr-8 py-2.5 bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 transition-all text-sm appearance-none"
             value={typeFilter}
-            onChange={(e) => setTypeFilter(e.target.value)}
+            onChange={(e) => setTypeFilter(e.target.value as typeof typeFilter)}
           >
             <option value="">All Types</option>
             <option value="customize_project">Customize Project</option>
+            <option value="hardware_sale">Hardware Sales</option>
             <option value="service_fee">Server / Domain / Maintenance</option>
           </select>
         </div>
@@ -139,10 +140,10 @@ const Invoices: React.FC = () => {
                       <span className="text-sm font-bold text-indigo-600">{inv.invoiceNumber}</span>
                     </td>
                     <td className="px-5 py-4">
-                      <span className={`text-[11px] font-bold px-3 py-1 rounded-full ${inv.type === 'service_fee' ? 'bg-purple-100 text-purple-700 border border-purple-200' : 'bg-blue-100 text-blue-700 border border-blue-200'}`}>
+                      <span className={`text-[11px] font-bold px-3 py-1 rounded-full ${inv.type === 'hardware_sale' ? 'bg-teal-100 text-teal-800 border border-teal-200' : inv.type === 'service_fee' ? 'bg-purple-100 text-purple-700 border border-purple-200' : 'bg-blue-100 text-blue-700 border border-blue-200'}`}>
                         {inv.type === 'service_fee'
                           ? `Service - ${inv.serviceType === 'server' ? 'Server' : inv.serviceType === 'domain' ? 'Domain' : inv.serviceType === 'maintenance' ? 'Maintenance' : ''}`
-                          : 'Project'}
+                          : inv.type === 'hardware_sale' ? 'Hardware Sales' : 'Project'}
                       </span>
                     </td>
                     <td className="px-5 py-4">

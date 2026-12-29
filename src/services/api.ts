@@ -150,7 +150,7 @@ export const clientService = {
   },
 
   // Invoice Methods
-  getInvoices: async (params?: { search?: string; status?: string }) => {
+  getInvoices: async (params?: { search?: string; status?: string; type?: Invoice["type"] }) => {
     const response = await api.get<ApiResponse<Invoice[]>>("/invoices", {
       params,
     });
