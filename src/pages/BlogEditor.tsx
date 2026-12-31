@@ -1,3 +1,4 @@
+import { DEFAULT_CATEGORIES } from '../utils/blogCategories';
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
@@ -25,16 +26,6 @@ import RichTextEditor from '../components/RichTextEditor';
 import type { Blog, BlogFormData, BlogStatus, BlogProject } from '../types';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000/api';
-
-const DEFAULT_CATEGORIES = [
-  'Technology',
-  'Web Development',
-  'Design & UI/UX',
-  'Business & Sales',
-  'Tutorials',
-  'Case Studies',
-  'Company News',
-];
 
 const PRESET_POSITIONS = [
   { label: 'Top', val: '50% 0%' },

@@ -1,6 +1,9 @@
-import React, { useEffect, useState } from "react";
+import { useListRequest } from '../hooks/useListFilters';
+import { RequestError } from '../components/ListFilters';
+import React, { useCallback, useState } from "react";
 import { analyticsService } from "../services/api";
-import type { DashboardAnalytics } from "../types";
+import { analyticsRange, monthlySeries, type Preset } from "../utils/analytics";
+import { localDay } from "../utils/listFilters";
 import CalendarModal from "../components/CalendarModal";
 import {
   BarChart3,
@@ -22,20 +25,6 @@ import {
   Clock,
 } from "lucide-react";
 
-const MONTHS = [
-  "Jan",
-  "Feb",
-  "Mar",
-  "Apr",
-  "May",
-  "Jun",
-  "Jul",
-  "Aug",
-  "Sep",
-  "Oct",
-  "Nov",
-  "Dec",
-];
 const PIPELINE_ORDER = [
   "Inquiry",
   "Service Explained",
@@ -128,9 +117,9 @@ const MonthlyChart: React.FC<{
   max: number;
   color: string;
 }> = ({ data, max, color }) => (
-  <div className="flex items-end gap-2 h-44">
+  <div className="flex items-end gap-2 h-44 overflow-x-auto">
     {data.map((m) => (
-      <div key={m.name} className="flex-1 flex flex-col items-center gap-1 group">
+      <div key={m.name} className="min-w-max flex-1 flex flex-col items-center gap-1 group">
         <div className="w-full flex items-end relative" style={{ height: "120px" }}>
           {m.total > 0 && (
             <div
@@ -161,8 +150,6 @@ const MonthlyChart: React.FC<{
 );
 
 const Analytics: React.FC = () => {
-  const [data, setData] = useState<DashboardAnalytics | null>(null);
-  const [loading, setLoading] = useState(true);
   const [filterMode, setFilterMode] = useState<"year" | "custom">("year");
   const [selectedYear, setSelectedYear] = useState(new Date().getFullYear());
   const [customStartDate, setCustomStartDate] = useState<string>("");
@@ -171,56 +158,18 @@ const Analytics: React.FC = () => {
   const [showFilterDropdown, setShowFilterDropdown] = useState(false);
   const [activeTab, setActiveTab] = useState<TabId>("overview");
 
-  const fetchDashboard = async () => {
-    try {
-      setLoading(true);
-      let params: { year?: number; startDate?: string; endDate?: string } = {};
-      if (filterMode === "custom" && customStartDate && customEndDate) {
-        params = { startDate: customStartDate, endDate: customEndDate };
-      } else {
-        params = { year: selectedYear };
-      }
-      const result = await analyticsService.getDashboard(params);
-      setData(result);
-    } catch (error) {
-      console.error("Error fetching analytics:", error);
-    } finally {
-      setLoading(false);
-    }
-  };
+  const custom = filterMode === "custom";
+  const invalid = custom && (!customStartDate || !customEndDate || customStartDate > customEndDate);
+  const period = custom ? customStartDate + " – " + customEndDate : String(selectedYear);
+  const load = useCallback((signal: AbortSignal) => analyticsService.getDashboard(
+    custom ? { startDate: customStartDate, endDate: customEndDate } : { year: selectedYear }, signal
+  ), [custom, customStartDate, customEndDate, selectedYear]);
+  const { data, failed, retry } = useListRequest(load, invalid);
 
-  useEffect(() => {
-    if (filterMode === "year") {
-      fetchDashboard();
-    } else if (filterMode === "custom" && customStartDate && customEndDate) {
-      fetchDashboard();
-    }
-  }, [selectedYear, filterMode, customStartDate, customEndDate]);
-
-  const applyPreset = (preset: "this_month" | "last_30" | "this_quarter" | "this_year") => {
-    const now = new Date();
-    let start = new Date();
-    let end = new Date();
-
-    if (preset === "this_month") {
-      start = new Date(now.getFullYear(), now.getMonth(), 1);
-      end = new Date(now.getFullYear(), now.getMonth() + 1, 0);
-    } else if (preset === "last_30") {
-      start = new Date();
-      start.setDate(start.getDate() - 30);
-      end = new Date();
-    } else if (preset === "this_quarter") {
-      const qMonth = Math.floor(now.getMonth() / 3) * 3;
-      start = new Date(now.getFullYear(), qMonth, 1);
-      end = new Date(now.getFullYear(), qMonth + 3, 0);
-    } else if (preset === "this_year") {
-      start = new Date(now.getFullYear(), 0, 1);
-      end = new Date(now.getFullYear(), 11, 31);
-    }
-
-    const formatDate = (d: Date) => d.toISOString().split("T")[0];
-    setCustomStartDate(formatDate(start));
-    setCustomEndDate(formatDate(end));
+  const applyPreset = (preset: Preset) => {
+    const { dateFrom, dateTo } = analyticsRange(preset);
+    setCustomStartDate(dateFrom);
+    setCustomEndDate(dateTo);
     setFilterMode("custom");
     setShowFilterDropdown(false);
   };
@@ -232,13 +181,9 @@ const Analytics: React.FC = () => {
     setShowFilterDropdown(false);
   };
 
-  const getMonthly = (items: { _id: { month: number }; total: number }[]) => {
-    const byMonth: Record<number, number> = {};
-    items.forEach((m) => {
-      byMonth[m._id.month] = m.total;
-    });
-    return MONTHS.map((name, i) => ({ name, total: byMonth[i + 1] || 0 }));
-  };
+  const getMonthly = (items: { _id: { year: number; month: number }; total: number }[]) =>
+    data ? monthlySeries(items, custom ? customStartDate : selectedYear + "-01-01",
+      custom ? customEndDate : selectedYear + "-12-31") : [];
 
   const revenueMonthly = getMonthly(data?.revenue.byMonth || []);
   const expenseMonthly = getMonthly(data?.expenses.byMonth || []);
@@ -446,7 +391,8 @@ const Analytics: React.FC = () => {
 
       {/* Tab Content */}
       <div>
-        {loading ? (
+        {invalid ? <p role="alert" className="text-sm text-red-700">Choose both dates, with the end on or after the start.</p>
+          : failed ? <RequestError name="analytics" retry={retry} /> : !data ? (
           <div className="flex flex-col items-center justify-center py-28 bg-white/60 rounded-3xl border border-slate-200/50 shadow-2xs backdrop-blur-xs">
             <div className="animate-spin rounded-full h-10 w-10 border-b-2 border-primary"></div>
             <p className="text-xs font-semibold text-slate-500 mt-3">Loading analytics data...</p>
@@ -477,7 +423,7 @@ const Analytics: React.FC = () => {
                       >
                         {revenueChange >= 0 ? "↑" : "↓"}{" "}
                         {Math.abs(revenueChange).toFixed(1)}%
-                        <span className="opacity-60 font-normal ml-0.5">vs {selectedYear - 1}</span>
+                        <span className="opacity-60 font-normal ml-0.5">vs {custom ? "same period last year" : selectedYear - 1}</span>
                       </span>
                     )}
                   </div>
@@ -503,7 +449,7 @@ const Analytics: React.FC = () => {
                       >
                         {expenseChange >= 0 ? "↑" : "↓"}{" "}
                         {Math.abs(expenseChange).toFixed(1)}%
-                        <span className="opacity-60 font-normal ml-0.5">vs {selectedYear - 1}</span>
+                        <span className="opacity-60 font-normal ml-0.5">vs {custom ? "same period last year" : selectedYear - 1}</span>
                       </span>
                     )}
                   </div>
@@ -601,7 +547,7 @@ const Analytics: React.FC = () => {
               <div className="absolute top-0 left-0 right-0 h-0.5 bg-gradient-to-r from-emerald-400 to-emerald-600"></div>
               <h3 className="text-sm font-semibold text-slate-700 mb-4 flex items-center gap-2">
                 <TrendingUp className="w-4 h-4 text-emerald-500" /> Monthly
-                Revenue ({selectedYear})
+                Revenue ({period})
               </h3>
               <MonthlyChart
                 data={revenueMonthly}
@@ -706,7 +652,7 @@ const Analytics: React.FC = () => {
               <div className="absolute top-0 left-0 right-0 h-0.5 bg-gradient-to-r from-red-400 to-red-600"></div>
               <h3 className="text-sm font-semibold text-slate-700 mb-4 flex items-center gap-2">
                 <TrendingDown className="w-4 h-4 text-red-500" /> Monthly
-                Expenses ({selectedYear})
+                Expenses ({period})
               </h3>
               <MonthlyChart
                 data={expenseMonthly}
@@ -785,7 +731,7 @@ const Analytics: React.FC = () => {
                   <div className="absolute top-0 left-0 right-0 h-0.5 bg-gradient-to-r from-teal-400 to-teal-600"></div>
                   <h3 className="text-sm font-semibold text-slate-700 mb-4 flex items-center gap-2">
                     <Briefcase className="w-4 h-4 text-teal-500" /> Monthly
-                    Payroll ({selectedYear})
+                    Payroll ({period})
                   </h3>
                   <MonthlyChart
                     data={payrollMonthly}
@@ -849,7 +795,7 @@ const Analytics: React.FC = () => {
                   <Briefcase className="w-8 h-8 text-slate-300" />
                 </div>
                 <p className="text-slate-500 font-medium">
-                  No payroll data for {selectedYear}
+                  No payroll data for {period}
                 </p>
                 <p className="text-xs text-slate-400 mt-1">Payroll records will appear here once added</p>
               </div>
@@ -1047,8 +993,8 @@ const Analytics: React.FC = () => {
         title={activeCalendarField === "start" ? "Select Start Date" : "Select End Date"}
         value={
           activeCalendarField === "start"
-            ? customStartDate || new Date().toISOString().split("T")[0]
-            : customEndDate || new Date().toISOString().split("T")[0]
+            ? customStartDate || localDay(new Date())
+            : customEndDate || localDay(new Date())
         }
         onChange={(dateStr: string) => {
           if (activeCalendarField === "start") {

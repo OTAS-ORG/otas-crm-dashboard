@@ -1,7 +1,9 @@
-import React, { useState, useEffect } from "react";
+import { useListRequest } from "../hooks/useListFilters";
+import { RequestError } from "../components/ListFilters";
+import React, { useState, useCallback } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { clientService, onboardingService } from "../services/api";
-import type { ClientDashboardData, Submission } from "../types";
+import type { OnboardingLink, Submission } from "../types";
 import OnboardingLinkModal from "../components/OnboardingLinkModal";
 import SuccessModal from "../components/SuccessModal";
 import {
@@ -28,12 +30,16 @@ import {
 const ClientPortal: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
-  const [dashboardData, setDashboardData] = useState<ClientDashboardData | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const loadDashboard = useCallback((signal: AbortSignal) =>
+    clientService.getClientDashboardData(id!, signal), [id]);
+  const loadLinks = useCallback((signal: AbortSignal) =>
+    onboardingService.getStatus(id!, signal), [id]);
+  const dashboard = useListRequest(loadDashboard, !id);
+  const links = useListRequest(loadLinks, !id);
+  const dashboardData = dashboard.data;
+  const onboardingTokens = links.data ?? [];
   const [showSuccess, setShowSuccess] = useState(false);
   const [successType, setSuccessType] = useState("");
-  const [onboardingTokens, setOnboardingTokens] = useState<any[]>([]);
   const [showOnboardingModal, setShowOnboardingModal] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [deleteTargetId, setDeleteTargetId] = useState<string | null>(null);
@@ -42,50 +48,14 @@ const ClientPortal: React.FC = () => {
   const [statusFilter, setStatusFilter] = useState("");
   const [expandedSubmissions, setExpandedSubmissions] = useState<Record<string, boolean>>({});
 
-  useEffect(() => {
-    if (id) {
-      fetchDashboardData(id);
-      checkOnboardingStatus(id);
-    }
-  }, [id]);
-
-  const fetchDashboardData = async (clientId: string) => {
-    setLoading(true);
-    try {
-      const data = await clientService.getClientDashboardData(clientId);
-      setDashboardData(data);
-      if (data?.submissions?.length) {
-        const initialExpanded: Record<string, boolean> = {};
-        data.submissions.forEach((s, idx) => {
-          if (s._id) initialExpanded[s._id] = idx === 0;
-        });
-        setExpandedSubmissions(initialExpanded);
-      }
-    } catch (err: any) {
-      console.error("Error fetching dashboard data", err);
-      setError(err.response?.data?.message || "Failed to load client data");
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const checkOnboardingStatus = async (clientId: string) => {
-    try {
-      const tokens = await onboardingService.getStatus(clientId);
-      setOnboardingTokens(Array.isArray(tokens) ? tokens : []);
-    } catch {
-      setOnboardingTokens([]);
-    }
-  };
-
   const toggleExpand = (submissionId: string) => {
     setExpandedSubmissions((prev) => ({
       ...prev,
-      [submissionId]: !prev[submissionId],
+      [submissionId]: !(prev[submissionId] ?? (dashboardData?.submissions?.[0]?._id === submissionId)),
     }));
   };
 
-  const getTokenStatus = (token: any): "active" | "completed" | "expired" => {
+  const getTokenStatus = (token: OnboardingLink): "active" | "completed" | "expired" => {
     if (token.isCompleted) return "completed";
     if (new Date(token.expiresAt) < new Date()) return "expired";
     return "active";
@@ -113,7 +83,7 @@ const ClientPortal: React.FC = () => {
   const handleDeleteToken = async (tokenId: string) => {
     try {
       await onboardingService.deleteToken(tokenId, id!);
-      setOnboardingTokens((prev) => prev.filter((t) => t._id !== tokenId));
+      links.retry();
     } catch (err) {
       console.error("Failed to delete token", err);
     } finally {
@@ -125,7 +95,7 @@ const ClientPortal: React.FC = () => {
   const handleUpdateStatus = async (submissionId: string, newStatus: "Verified" | "Rejected" | "Pending") => {
     try {
       await onboardingService.updateSubmissionStatus(submissionId, newStatus);
-      if (id) fetchDashboardData(id);
+      dashboard.retry();
     } catch (err) {
       console.error("Failed to update status", err);
     }
@@ -251,7 +221,7 @@ const ClientPortal: React.FC = () => {
     );
   };
 
-  if (loading) {
+  if (id && !dashboard.failed && !dashboardData) {
     return (
       <div className="flex items-center justify-center min-h-[400px]">
         <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary"></div>
@@ -259,11 +229,11 @@ const ClientPortal: React.FC = () => {
     );
   }
 
-  if (error || !dashboardData) {
+  if (!dashboardData) {
     return (
       <div className="max-w-md mx-auto mt-10 p-6 bg-white rounded-2xl shadow-lg text-center">
         <h2 className="text-xl font-bold text-red-600 mb-2">Error</h2>
-        <p className="text-slate-600 mb-6">{error || "Client not found"}</p>
+        <RequestError name="client data" retry={dashboard.retry} />
         <button
           onClick={() => navigate(-1)}
           className="bg-slate-800 text-white px-6 py-2 rounded-xl hover:bg-slate-700 transition font-semibold text-xs"
@@ -276,15 +246,17 @@ const ClientPortal: React.FC = () => {
 
   const { profile, submissions = [] } = dashboardData;
 
+  const query = searchQuery.trim().toLowerCase();
+
   // Filtered links
   const filteredTokens = onboardingTokens.filter((tok) => {
     const status = getTokenStatus(tok);
     if (statusFilter && status !== statusFilter) return false;
-    if (searchQuery) {
+    if (query) {
       const matchService = tok.serviceTypes?.some((s: string) =>
-        s.toLowerCase().includes(searchQuery.toLowerCase())
+        s.toLowerCase().includes(query) || SERVICE_LABELS[s]?.toLowerCase().includes(query)
       );
-      const matchToken = tok.token?.toLowerCase().includes(searchQuery.toLowerCase());
+      const matchToken = tok.token?.toLowerCase().includes(query);
       return matchService || matchToken;
     }
     return true;
@@ -293,9 +265,9 @@ const ClientPortal: React.FC = () => {
   // Filtered submissions
   const filteredSubmissions = submissions.filter((sub: Submission) => {
     if (statusFilter && sub.status !== statusFilter) return false;
-    if (searchQuery) {
-      const matchType = sub.formType?.toLowerCase().includes(searchQuery.toLowerCase());
-      const matchName = sub.submittedBy?.name?.toLowerCase().includes(searchQuery.toLowerCase());
+    if (query) {
+      const matchType = sub.formType?.toLowerCase().includes(query) || formatFormTypeName(sub.formType).toLowerCase().includes(query);
+      const matchName = sub.submittedBy?.name?.toLowerCase().includes(query);
       return matchType || matchName;
     }
     return true;
@@ -352,6 +324,7 @@ const ClientPortal: React.FC = () => {
             onClick={() => {
               setActiveTab("links");
               setStatusFilter("");
+              setSearchQuery("");
             }}
             className={`px-4 py-2 text-xs font-bold rounded-xl transition-all flex items-center gap-2 ${
               activeTab === "links"
@@ -362,7 +335,7 @@ const ClientPortal: React.FC = () => {
             <Link2 className="w-3.5 h-3.5" />
             <span>Onboarding Links</span>
             <span className="px-2 py-0.5 bg-slate-100 rounded-md text-[10px] text-slate-600 font-bold">
-              {onboardingTokens.length}
+              {links.data ? (activeTab === "links" ? filteredTokens.length : onboardingTokens.length) : "—"}
             </span>
           </button>
 
@@ -371,6 +344,7 @@ const ClientPortal: React.FC = () => {
             onClick={() => {
               setActiveTab("submissions");
               setStatusFilter("");
+              setSearchQuery("");
             }}
             className={`px-4 py-2 text-xs font-bold rounded-xl transition-all flex items-center gap-2 ${
               activeTab === "submissions"
@@ -381,7 +355,7 @@ const ClientPortal: React.FC = () => {
             <FileText className="w-3.5 h-3.5" />
             <span>Submitted Forms</span>
             <span className="px-2 py-0.5 bg-slate-100 rounded-md text-[10px] text-slate-600 font-bold">
-              {submissions.length}
+              {activeTab === "submissions" ? filteredSubmissions.length : submissions.length}
             </span>
           </button>
         </div>
@@ -426,12 +400,14 @@ const ClientPortal: React.FC = () => {
       {activeTab === "links" ? (
         <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
           <div className="overflow-x-auto">
-            {filteredTokens.length === 0 ? (
+            {links.failed ? <RequestError name="onboarding links" retry={links.retry} />
+              : !links.data ? <p className="p-6 text-sm text-slate-500">Loading links…</p>
+              : filteredTokens.length === 0 ? (
               <div className="flex flex-col items-center justify-center py-20 text-slate-400">
                 <Link2 className="w-12 h-12 mb-3 text-slate-300" />
                 <p className="text-sm font-semibold text-slate-700">No onboarding links found</p>
                 <p className="text-xs text-slate-400 mt-1">
-                  Click the "Generate Onboarding Link" button above to create one.
+                  {query || statusFilter ? "Try another search or status." : "Generate an onboarding link to get started."}
                 </p>
               </div>
             ) : (
@@ -590,13 +566,13 @@ const ClientPortal: React.FC = () => {
               <FileText className="w-12 h-12 mb-3 text-slate-300 mx-auto" />
               <p className="text-sm font-semibold text-slate-700">No form submissions found</p>
               <p className="text-xs text-slate-400 mt-1 max-w-sm mx-auto">
-                When this client fills out and submits their Onboarding Link or Requirement Form, their responses will appear here.
+                {query || statusFilter ? "Try another search or status." : "Responses will appear here when this client submits a form."}
               </p>
             </div>
           ) : (
             filteredSubmissions.map((sub: Submission) => {
               const subId = sub._id || "";
-              const isExpanded = expandedSubmissions[subId] ?? false;
+              const isExpanded = expandedSubmissions[subId] ?? (subId === submissions[0]?._id);
 
               const statusBadge = {
                 Verified: "bg-emerald-50 text-emerald-700 border-emerald-200",
@@ -716,8 +692,8 @@ const ClientPortal: React.FC = () => {
         onClose={() => {
           setShowOnboardingModal(false);
           if (id) {
-            checkOnboardingStatus(id);
-            fetchDashboardData(id);
+            links.retry();
+            dashboard.retry();
           }
         }}
         clientId={id || ""}

@@ -200,6 +200,10 @@ export interface OnboardingToken {
   updatedAt: string;
 }
 
+export type OnboardingLink = Pick<OnboardingToken,
+  '_id' | 'token' | 'expiresAt' | 'isCompleted' | 'completedAt' | 'createdAt'
+> & { serviceTypes?: string[] };
+
 export interface OnboardingFormData {
   client: { companyName: string; contactPerson: string; contactInfo?: string; email?: string };
   services: string[];
@@ -285,11 +289,11 @@ export interface DashboardAnalytics {
   prevYearRevenueMMK: number;
   prevYearExpenseMMK: number;
   revenue: {
-    byMonth: { _id: { month: number }; total: number; count: number }[];
+    byMonth: { _id: { year: number; month: number }; total: number; count: number }[];
     byType: { _id: string; total: number; count: number }[];
   };
   expenses: {
-    byMonth: { _id: { month: number }; total: number; count: number }[];
+    byMonth: { _id: { year: number; month: number }; total: number; count: number }[];
     categoryBreakdown: { _id: string; total: number; count: number }[];
     byDepartment: { _id: string; total: number; count: number }[];
   };
@@ -316,7 +320,7 @@ export interface DashboardAnalytics {
       count: number;
     };
     byMonth: {
-      _id: { month: number };
+      _id: { year: number; month: number };
       totalNetPay: number;
       totalActualSalaryCost?: number;
       totalBaseSalary: number;
@@ -720,6 +724,7 @@ export interface BlogFormData {
 }
 
 export interface BlogStats {
+  categories?: string[];
   total: number;
   published: number;
   draft: number;

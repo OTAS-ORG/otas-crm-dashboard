@@ -15,7 +15,7 @@ export interface ListFilters {
 export const periods = ['All dates', 'Today', 'This week', 'This month', 'Last month', 'This year', 'Year', 'Custom'] as const;
 export type Period = typeof periods[number];
 
-function localDay(d: Date) {
+export function localDay(d: Date) {
   return [d.getFullYear(), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0')].join('-');
 }
 

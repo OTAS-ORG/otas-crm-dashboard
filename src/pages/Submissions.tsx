@@ -1,4 +1,6 @@
-import React, { useState, useEffect } from 'react';
+import { useListRequest } from '../hooks/useListFilters';
+import { RequestError } from '../components/ListFilters';
+import React, { useState, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { CheckCircle, Clock, XCircle, ChevronDown, ChevronUp, Loader2, FileText, ExternalLink } from 'lucide-react';
 import { onboardingService } from '../services/api';
@@ -12,40 +14,21 @@ const STATUS_CONFIG: Record<string, { label: string; color: string; bg: string; 
 
 const Submissions: React.FC = () => {
   const navigate = useNavigate();
-  const [submissions, setSubmissions] = useState<Submission[]>([]);
-  const [loading, setLoading] = useState(true);
   const [statusFilter, setStatusFilter] = useState<string>('');
   const [page, setPage] = useState(1);
-  const [totalPages, setTotalPages] = useState(1);
-  const [total, setTotal] = useState(0);
   const [expandedId] = useState<string | null>(null);
 
-  useEffect(() => {
-    loadSubmissions();
-  }, [statusFilter, page]);
-
-  const loadSubmissions = async () => {
-    setLoading(true);
-    try {
-      const result = await onboardingService.getSubmissions({
-        status: statusFilter || undefined,
-        page,
-        limit: 15,
-      });
-      setSubmissions(result.submissions);
-      setTotal(result.total);
-      setTotalPages(result.totalPages);
-    } catch (err) {
-      console.error('Failed to load submissions', err);
-    } finally {
-      setLoading(false);
-    }
-  };
+  const load = useCallback((signal: AbortSignal) => onboardingService.getSubmissions({
+    status: statusFilter || undefined, page, limit: 15,
+  }, signal), [statusFilter, page]);
+  const list = useListRequest(load);
+  const { submissions = [], total = 0, totalPages = 0 } = list.data ?? {};
 
   const handleStatusChange = async (id: string, newStatus: string) => {
     try {
-      const updated = await onboardingService.updateSubmissionStatus(id, newStatus);
-      setSubmissions(prev => prev.map(s => s._id === id ? updated : s));
+      await onboardingService.updateSubmissionStatus(id, newStatus);
+      if (statusFilter && statusFilter !== newStatus && submissions.length === 1 && page > 1) setPage(page - 1);
+      list.retry();
     } catch (err) {
       console.error('Failed to update status', err);
     }
@@ -67,7 +50,7 @@ const Submissions: React.FC = () => {
           </div>
           <div>
             <h2 className="text-2xl font-bold bg-gradient-to-r from-slate-800 via-indigo-500 to-blue-600 bg-clip-text text-transparent tracking-tight">Onboarding Submissions</h2>
-            <p className="text-sm text-slate-500 mt-1 font-medium">{total} total submission{total !== 1 ? 's' : ''}</p>
+            <p className="text-sm text-slate-500 mt-1 font-medium">{list.data ? total : '—'} total submission{total !== 1 ? 's' : ''}</p>
           </div>
         </div>
 
@@ -87,7 +70,7 @@ const Submissions: React.FC = () => {
           ))}
         </div>
       </div>
-        {loading ? (
+        {list.failed ? <RequestError name="submissions" retry={list.retry} /> : !list.data ? (
           <div className="flex items-center justify-center h-64">
             <Loader2 className="w-8 h-8 text-indigo-600 animate-spin" />
           </div>

@@ -1,7 +1,9 @@
-import React, { useState, useEffect, useMemo } from "react";
+import { useListRequest } from '../hooks/useListFilters';
+import { RequestError } from '../components/ListFilters';
+import React, { useState, useCallback, useMemo } from "react";
 import { eventService, userManagementService } from "../services/api";
 import { useAuth } from "../context/AuthContext";
-import type { CalendarEvent, UserInfo } from "../types";
+import type { CalendarEvent } from "../types";
 import EventModal from "../components/EventModal";
 import {
   Calendar as CalendarIcon,
@@ -65,9 +67,6 @@ const CalendarPage: React.FC = () => {
   const { user: currentUser } = useAuth();
   const [currentDate, setCurrentDate] = useState<Date>(new Date());
   const [viewMode, setViewMode] = useState<CalendarViewMode>("month");
-  const [events, setEvents] = useState<CalendarEvent[]>([]);
-  const [users, setUsers] = useState<UserInfo[]>([]);
-  const [loading, setLoading] = useState(true);
 
   // Filters
   const [selectedUserFilter, setSelectedUserFilter] = useState<string>("all");
@@ -83,41 +82,15 @@ const CalendarPage: React.FC = () => {
   const year = currentDate.getFullYear();
   const month = currentDate.getMonth();
 
-  useEffect(() => {
-    fetchUsers();
-  }, []);
-
-  useEffect(() => {
-    fetchEvents();
-  }, [currentDate, viewMode]);
-
-  const fetchUsers = async () => {
-    try {
-      const data = await userManagementService.getUsers();
-      setUsers(data || []);
-    } catch (err) {
-      console.error("Failed to load users for calendar", err);
-    }
-  };
-
-  const fetchEvents = async () => {
-    try {
-      setLoading(true);
-      // Fetch 3 months range around current date for smooth navigation
-      const start = new Date(year, month - 1, 1);
-      const end = new Date(year, month + 2, 0, 23, 59, 59);
-
-      const data = await eventService.getEvents({
-        startDate: start.toISOString(),
-        endDate: end.toISOString(),
-      });
-      setEvents(data || []);
-    } catch (err) {
-      console.error("Failed to load events", err);
-    } finally {
-      setLoading(false);
-    }
-  };
+  const load = useCallback((signal: AbortSignal) => eventService.getEvents({
+    startDate: new Date(year, month - 1, 1).toISOString(),
+    endDate: new Date(year, month + 2, 0, 23, 59, 59, 999).toISOString(),
+  }, signal), [year, month]);
+  const list = useListRequest(load);
+  const team = useListRequest(userManagementService.getUsers);
+  const users = team.data ?? [];
+  const events = useMemo(() => list.data ?? [], [list.data]);
+  const loading = !list.data && !list.failed;
 
   // Filtered Events
   const filteredEvents = useMemo(() => {
@@ -281,6 +254,8 @@ const CalendarPage: React.FC = () => {
 
   return (
     <div className="max-w-7xl mx-auto space-y-6">
+      {list.failed && <RequestError name="events" retry={list.retry} />}
+      {team.failed && <RequestError name="team members" retry={team.retry} />}
       {/* Top Header matching OTAS CRM Design System */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
@@ -531,6 +506,7 @@ const CalendarPage: React.FC = () => {
                 { id: "call", label: "Call" },
                 { id: "task", label: "Task" },
                 { id: "reminder", label: "Reminder" },
+                { id: "event", label: "General Event" },
               ].map((t) => (
                 <button
                   key={t.id}
@@ -932,7 +908,7 @@ const CalendarPage: React.FC = () => {
       <EventModal
         isOpen={showEventModal}
         onClose={() => setShowEventModal(false)}
-        onSaved={fetchEvents}
+        onSaved={list.retry}
         eventToEdit={eventToEdit}
         initialDate={initialModalDate}
         initialStartTime={initialModalTime}

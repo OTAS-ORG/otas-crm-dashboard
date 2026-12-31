@@ -1,39 +1,21 @@
-import React, { useEffect, useState } from 'react';
+import { useListRequest } from '../hooks/useListFilters';
+import { RequestError } from '../components/ListFilters';
+import React, { useCallback, useState } from 'react';
 import { clientService } from '../services/api';
-import type { Client } from '../types';
 import ClientCard from '../components/ClientCard';
 import ClientModal from '../components/ClientModal';
 import { Plus, Inbox, Search } from 'lucide-react';
 
 const PreSale: React.FC = () => {
   const [search, setSearch] = useState('');
-  const [clients, setClients] = useState<Client[]>([]);
-  const [loading, setLoading] = useState(true);
 
   const [selectedClientId, setSelectedClientId] = useState<string | undefined>();
   const [isModalOpen, setIsModalOpen] = useState(false);
 
-  const fetchClients = async () => {
-    try {
-      setLoading(true);
-      const data = await clientService.getClients({
-        isPostSale: false,
-        search: search || undefined
-      });
-      setClients(data);
-    } catch (error) {
-      console.error('Error fetching clients:', error);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    const t = setTimeout(() => {
-      fetchClients();
-    }, 300);
-    return () => clearTimeout(t);
-  }, [search]);
+  const load = useCallback((signal: AbortSignal) =>
+    clientService.getClients({ isPostSale: false, search: search.trim() || undefined }, signal), [search]);
+  const list = useListRequest(load, false, search ? 250 : 0);
+  const clients = list.data ?? [];
 
   const handleOpenModal = (id?: string) => {
     setSelectedClientId(id);
@@ -69,7 +51,7 @@ const PreSale: React.FC = () => {
         />
       </div>
 
-      {loading ? (
+      {list.failed ? <RequestError name="clients" retry={list.retry} /> : !list.data ? (
         <div className="flex justify-center items-center h-64">
           <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary"></div>
         </div>
@@ -100,7 +82,7 @@ const PreSale: React.FC = () => {
         clientId={selectedClientId}
         isOpen={isModalOpen}
         onClose={() => setIsModalOpen(false)}
-        onSave={fetchClients}
+        onSave={list.retry}
       />
     </div>
   );

@@ -9,6 +9,7 @@ import type {
   PasswordCategory,
   OnboardingFormConfig,
   OnboardingFormData,
+  OnboardingLink,
   Expense,
   ExpenseCategory,
   ExpenseDepartment,
@@ -85,9 +86,9 @@ export const clientService = {
     search?: string;
     status?: string;
     isPostSale?: boolean;
-  }) => {
+  }, signal?: AbortSignal) => {
     const response = await api.get<ApiResponse<Client[]>>("/clients", {
-      params,
+      params, signal,
     });
     return response.data.data;
   },
@@ -122,10 +123,10 @@ export const clientService = {
     return response.data;
   },
 
-  getClientDashboardData: async (id: string) => {
+  getClientDashboardData: async (id: string, signal?: AbortSignal) => {
     const response = await api.get<
       ApiResponse<{ profile: Client; submissions: Submission[] }>
-    >(`/clients/${id}/data`);
+    >(`/clients/${id}/data`, { signal });
     return response.data.data;
   },
 
@@ -266,9 +267,9 @@ export const passwordService = {
     clientId?: string;
     search?: string;
     category?: PasswordCategory;
-  }) => {
+  }, signal?: AbortSignal) => {
     const response = await api.get<ApiResponse<PasswordEntry[]>>("/passwords", {
-      params,
+      params, signal,
     });
     return response.data.data;
   },
@@ -377,9 +378,9 @@ export const onboardingService = {
     );
     return response.data;
   },
-  getStatus: async (clientId: string) => {
-    const response = await api.get<ApiResponse<any[]>>(
-      `/onboarding/status/${clientId}`,
+  getStatus: async (clientId: string, signal?: AbortSignal) => {
+    const response = await api.get<ApiResponse<OnboardingLink[]>>(
+      `/onboarding/status/${clientId}`, { signal },
     );
     return response.data.data;
   },
@@ -458,7 +459,7 @@ export const onboardingService = {
     status?: string;
     page?: number;
     limit?: number;
-  }) => {
+  }, signal?: AbortSignal) => {
     const response = await api.get<
       ApiResponse<{
         submissions: Submission[];
@@ -466,7 +467,7 @@ export const onboardingService = {
         page: number;
         totalPages: number;
       }>
-    >("/onboarding/submissions", { params });
+    >("/onboarding/submissions", { params, signal });
     return response.data.data;
   },
   getSubmission: async (id: string) => {
@@ -533,9 +534,9 @@ export const expenseService = {
 };
 
 export const analyticsService = {
-  getDashboard: async (params?: { year?: number; startDate?: string; endDate?: string }) => {
+  getDashboard: async (params?: { year?: number; startDate?: string; endDate?: string }, signal?: AbortSignal) => {
     const response = await api.get<ApiResponse<DashboardAnalytics>>("/analytics", {
-      params,
+      params, signal,
     });
     return response.data.data;
   },
@@ -593,8 +594,8 @@ export const userManagementService = {
 };
 
 export const ticketService = {
-  getTickets: async (params?: { search?: string; status?: string }) => {
-    const response = await api.get<ApiResponse<Ticket[]>>("/tickets", { params });
+  getTickets: async (params?: { search?: string; status?: string }, signal?: AbortSignal) => {
+    const response = await api.get<ApiResponse<Ticket[]>>("/tickets", { params, signal });
     return response.data.data;
   },
   getTicket: async (id: string) => {
@@ -635,21 +636,25 @@ export const ticketService = {
   },
 };
 
+interface SalaryFilters {
+  search?: string;
+  status?: string;
+  department?: string;
+  month?: number;
+  year: number;
+}
+
 export const salaryService = {
   previewExpenses: async (data: Pick<Salary, 'userId' | 'currency' | 'exchangeRate' | 'attachedExpenses'> & { salaryId?: string }) => {
     const response = await api.post<ApiResponse<NonNullable<Salary['attachedExpenses']>>>('/salaries/reimbursement-preview', data);
     return response.data.data;
   },
-  getSalaries: async (params?: {
-    search?: string;
-    status?: string;
-    department?: string;
-    month?: number;
-    year?: number;
-    page?: number;
-    limit?: number;
-  }) => {
-    const response = await api.get<ApiResponse<{ salaries: Salary[]; total: number; page: number; pages: number }>>("/salaries", { params });
+  getFilters: async (signal?: AbortSignal) => {
+    const response = await api.get<ApiResponse<{ departments: string[]; years: number[] }>>("/salaries/filters", { signal });
+    return response.data.data;
+  },
+  getSalaries: async (params: SalaryFilters & { page: number; limit: number }, signal?: AbortSignal) => {
+    const response = await api.get<ApiResponse<{ salaries: Salary[]; total: number; page: number; pages: number }>>("/salaries", { params, signal });
     return response.data.data;
   },
   getSalary: async (id: string) => {
@@ -668,9 +673,9 @@ export const salaryService = {
     const response = await api.delete<ApiResponse<null>>(`/salaries/${id}`);
     return response.data;
   },
-  getSummary: async (year?: number) => {
+  getSummary: async (params: SalaryFilters, signal?: AbortSignal) => {
     const response = await api.get<ApiResponse<SalarySummary>>("/salaries/summary", {
-      params: year ? { year } : {},
+      params, signal,
     });
     return response.data.data;
   },
@@ -687,8 +692,8 @@ export const leaveService = {
     year?: number;
     status?: string;
     category?: string;
-  }) => {
-    const response = await api.get<ApiResponse<Leave[]>>("/leaves", { params });
+  }, signal?: AbortSignal) => {
+    const response = await api.get<ApiResponse<Leave[]>>("/leaves", { params, signal });
     return response.data.data;
   },
   getLeaveSummary: async (userId: string, month: number, year: number) => {
@@ -812,8 +817,8 @@ export const contactService = {
     const response = await api.post<ApiResponse<Contact>>("/contacts", data);
     return response.data.data;
   },
-  getContacts: async (params?: { status?: string; serviceType?: string; search?: string; page?: number; limit?: number }) => {
-    const response = await api.get<ApiResponse<{ contacts: Contact[]; total: number; page: number; pages: number }>>("/contacts", { params });
+  getContacts: async (params?: { status?: string; serviceType?: string; search?: string; page?: number; limit?: number }, signal?: AbortSignal) => {
+    const response = await api.get<ApiResponse<{ contacts: Contact[]; total: number; page: number; pages: number }>>("/contacts", { params, signal });
     return response.data.data;
   },
   getContact: async (id: string) => {
@@ -831,8 +836,8 @@ export const contactService = {
 };
 
 export const documentService = {
-  getDocuments: async (params?: { search?: string; clientId?: string; projectId?: string; page?: number; limit?: number }) => {
-    const response = await api.get<ApiResponse<{ documents: Document[]; total: number; page: number; pages: number }>>("/documents", { params });
+  getDocuments: async (params?: { search?: string; clientId?: string; projectId?: string; page?: number; limit?: number }, signal?: AbortSignal) => {
+    const response = await api.get<ApiResponse<{ documents: Document[]; total: number; page: number; pages: number }>>("/documents", { params, signal });
     return response.data.data;
   },
   uploadDocument: async (files: File[], clientId?: string, projectId?: string) => {
@@ -860,8 +865,8 @@ export const eventService = {
     clientId?: string;
     type?: string;
     status?: string;
-  }) => {
-    const response = await api.get<ApiResponse<CalendarEvent[]>>("/events", { params });
+  }, signal?: AbortSignal) => {
+    const response = await api.get<ApiResponse<CalendarEvent[]>>("/events", { params, signal });
     return response.data.data;
   },
   getEvent: async (id: string) => {
@@ -892,19 +897,19 @@ export const blogService = {
     page?: number;
     limit?: number;
     project?: string;
-  }) => {
+  }, signal?: AbortSignal) => {
     const response = await api.get<
       ApiResponse<{
         blogs: Blog[];
         pagination: { total: number; page: number; pages: number; limit: number };
       }>
-    >("/blogs", { params });
+    >("/blogs", { params, signal });
     return response.data.data;
   },
 
-  getBlogStats: async (project?: string) => {
+  getBlogStats: async (project?: string, signal?: AbortSignal) => {
     const response = await api.get<ApiResponse<BlogStats>>("/blogs/stats", {
-      params: project ? { project } : {},
+      signal, params: project ? { project } : {},
     });
     return response.data.data;
   },

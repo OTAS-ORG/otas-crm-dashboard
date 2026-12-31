@@ -1,4 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import { useListRequest } from '../hooks/useListFilters';
+import { RequestError } from '../components/ListFilters';
+import React, { useCallback, useState } from 'react';
 import { MessageSquare, Search, ChevronLeft, ChevronRight, Trash2, Eye, X, Loader2, Mail } from 'lucide-react';
 import { contactService } from '../services/api';
 import type { Contact, ContactStatus } from '../types';
@@ -15,11 +17,7 @@ const STATUS_COLORS: Record<ContactStatus, string> = {
 const SERVICE_TYPES = ['POS System', 'AI Agent', 'ERP System', 'E-Commerce', 'Software Development', 'Website Development', 'Other'];
 
 const Contacts: React.FC = () => {
-  const [contacts, setContacts] = useState<Contact[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
-  const [pages, setPages] = useState(1);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
   const [serviceFilter, setServiceFilter] = useState('');
@@ -28,40 +26,23 @@ const Contacts: React.FC = () => {
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
 
-  const fetchContacts = async () => {
-    try {
-      setLoading(true);
-      const data = await contactService.getContacts({
-        status: statusFilter || undefined,
-        serviceType: serviceFilter || undefined,
-        search: search || undefined,
-        page,
-        limit: 15,
-      });
-      setContacts(data.contacts);
-      setTotal(data.total);
-      setPages(data.pages);
-    } catch (error) {
-      console.error('Error fetching contacts:', error);
-    } finally {
-      setLoading(false);
-    }
+  const load = useCallback((signal: AbortSignal) => contactService.getContacts({
+    status: statusFilter || undefined, serviceType: serviceFilter || undefined,
+    search: search.trim() || undefined, page, limit: 15,
+  }, signal), [page, statusFilter, serviceFilter, search]);
+  const list = useListRequest(load, false, search ? 300 : 0);
+  const { contacts = [], total = 0, pages = 0 } = list.data ?? {};
+
+  const refresh = (removed: boolean) => {
+    if (removed && contacts.length === 1 && page > 1) setPage(page - 1);
+    list.retry();
   };
-
-  useEffect(() => {
-    fetchContacts();
-  }, [page, statusFilter, serviceFilter]);
-
-  useEffect(() => {
-    const t = setTimeout(() => { setPage(1); fetchContacts(); }, 300);
-    return () => clearTimeout(t);
-  }, [search]);
 
   const handleStatusChange = async (id: string, status: ContactStatus) => {
     try {
       await contactService.updateContact(id, { status });
-      setContacts((prev) => prev.map((c) => c._id === id ? { ...c, status } : c));
-      if (selected?._id === id) setSelected((prev) => prev ? { ...prev, status } : null);
+      refresh(Boolean(statusFilter && statusFilter !== status));
+      setSelected(prev => prev?._id === id ? { ...prev, status } : prev);
     } catch (error) {
       console.error('Error updating status:', error);
     }
@@ -71,7 +52,7 @@ const Contacts: React.FC = () => {
     if (!selected) return;
     try {
       await contactService.updateContact(selected._id, { notes: editNotes });
-      setContacts((prev) => prev.map((c) => c._id === selected._id ? { ...c, notes: editNotes } : c));
+      list.retry();
       setSelected((prev) => prev ? { ...prev, notes: editNotes } : null);
     } catch (error) {
       console.error('Error saving notes:', error);
@@ -83,7 +64,7 @@ const Contacts: React.FC = () => {
     try {
       setDeleting(true);
       await contactService.deleteContact(deleteId);
-      setContacts((prev) => prev.filter((c) => c._id !== deleteId));
+      refresh(true);
       setDeleteId(null);
       if (selected?._id === deleteId) setSelected(null);
     } catch (error) {
@@ -114,7 +95,7 @@ const Contacts: React.FC = () => {
           </div>
           <div>
             <h2 className="text-xl font-bold text-slate-800">Contacts</h2>
-            <p className="text-sm text-slate-500">{total} total submissions</p>
+            <p className="text-sm text-slate-500">{list.data ? total : '—'} total submissions</p>
           </div>
         </div>
       </div>
@@ -126,7 +107,7 @@ const Contacts: React.FC = () => {
           <input
             type="text"
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={(e) => { setSearch(e.target.value); setPage(1); }}
             placeholder="Search name, phone, details..."
             className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary"
           />
@@ -151,7 +132,7 @@ const Contacts: React.FC = () => {
 
       {/* Table */}
       <div className="bg-white rounded-2xl shadow-sm border border-slate-200/60 overflow-hidden">
-        {loading ? (
+        {list.failed ? <RequestError name="contacts" retry={list.retry} /> : !list.data ? (
           <div className="flex items-center justify-center h-40">
             <Loader2 className="w-6 h-6 text-primary animate-spin" />
           </div>

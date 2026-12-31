@@ -1,22 +1,15 @@
-import React, { useEffect, useState } from 'react';
+import { useListRequest } from '../hooks/useListFilters';
+import { RequestError } from '../components/ListFilters';
+import React, { useCallback, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   FolderOpen, Search, Trash2, Eye, X, Loader2, Upload, FileText, Image, Video, Music, Archive, File, Plus, FileUp
 } from 'lucide-react';
 import { documentService, clientService, projectService } from '../services/api';
-import type { Document, Client, Project } from '../types';
 
 const Documents: React.FC = () => {
-  const [documents, setDocuments] = useState<Document[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
-  const [pages, setPages] = useState(1);
   const [search, setSearch] = useState('');
-
-  // Dropdown list data
-  const [clients, setClients] = useState<Client[]>([]);
-  const [projects, setProjects] = useState<Project[]>([]);
 
   // Filter states
   const [clientFilter, setClientFilter] = useState('');
@@ -33,54 +26,17 @@ const Documents: React.FC = () => {
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
 
-  const fetchDocuments = async () => {
-    try {
-      setLoading(true);
-      const data = await documentService.getDocuments({
-        search: search || undefined,
-        clientId: clientFilter || undefined,
-        projectId: projectFilter || undefined,
-        page,
-        limit: 15,
-      });
-      setDocuments(data.documents);
-      setTotal(data.total);
-      setPages(data.pages);
-    } catch (error) {
-      console.error('Error fetching documents:', error);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const fetchDropdownData = async () => {
-    try {
-      const [clientsData, projectsData] = await Promise.all([
-        clientService.getClients(),
-        projectService.getProjects(),
-      ]);
-      setClients(clientsData);
-      setProjects(projectsData);
-    } catch (error) {
-      console.error('Error fetching filter lists:', error);
-    }
-  };
-
-  useEffect(() => {
-    fetchDocuments();
-  }, [page, clientFilter, projectFilter]);
-
-  useEffect(() => {
-    const t = setTimeout(() => {
-      setPage(1);
-      fetchDocuments();
-    }, 300);
-    return () => clearTimeout(t);
-  }, [search]);
-
-  useEffect(() => {
-    fetchDropdownData();
-  }, []);
+  const load = useCallback((signal: AbortSignal) => documentService.getDocuments({
+    search: search.trim() || undefined, clientId: clientFilter || undefined,
+    projectId: projectFilter || undefined, page, limit: 15,
+  }, signal), [page, clientFilter, projectFilter, search]);
+  const list = useListRequest(load, false, search ? 300 : 0);
+  const { documents = [], total = 0, pages = 0 } = list.data ?? {};
+  const clientList = useListRequest(useCallback((signal: AbortSignal) =>
+    clientService.getClients(undefined, signal), []));
+  const projectList = useListRequest(projectService.getProjects);
+  const clients = clientList.data ?? [];
+  const projects = projectList.data ?? [];
 
   const handleUpload = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -89,13 +45,13 @@ const Documents: React.FC = () => {
     try {
       setUploading(true);
       const filesArray = Array.from(uploadFiles);
-      const newDocs = await documentService.uploadDocument(
+      await documentService.uploadDocument(
         filesArray,
         uploadClientId || undefined,
         uploadProjectId || undefined
       );
-      setDocuments((prev) => [...newDocs, ...prev]);
-      setTotal((t) => t + newDocs.length);
+      setPage(1);
+      list.retry();
       setIsUploadOpen(false);
       setUploadFiles(null);
       setUploadClientId('');
@@ -112,8 +68,8 @@ const Documents: React.FC = () => {
     try {
       setDeleting(true);
       await documentService.deleteDocument(deleteId);
-      setDocuments((prev) => prev.filter((d) => d._id !== deleteId));
-      setTotal((t) => t - 1);
+      if (documents.length === 1 && page > 1) setPage(page - 1);
+      list.retry();
       setDeleteId(null);
     } catch (error) {
       console.error('Error deleting document:', error);
@@ -166,7 +122,7 @@ const Documents: React.FC = () => {
           </div>
           <div>
             <h2 className="text-xl font-bold text-slate-800">Document Vault</h2>
-            <p className="text-sm text-slate-500">{total} documents stored</p>
+            <p className="text-sm text-slate-500">{list.data ? total : '—'} matching documents</p>
           </div>
         </div>
         <button
@@ -178,6 +134,8 @@ const Documents: React.FC = () => {
         </button>
       </div>
 
+      {clientList.failed && <RequestError name="clients" retry={clientList.retry} />}
+      {projectList.failed && <RequestError name="projects" retry={projectList.retry} />}
       {/* Filters */}
       <div className="flex flex-wrap gap-3 mb-4">
         <div className="relative flex-1 min-w-[200px] group">
@@ -185,7 +143,7 @@ const Documents: React.FC = () => {
           <input
             type="text"
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={(e) => { setSearch(e.target.value); setPage(1); }}
             placeholder="Search documents by name..."
             className="w-full pl-11 pr-4 py-2.5 bg-white border border-slate-200 dark:border-slate-800 rounded-xl focus:outline-none focus:ring-4 focus:ring-primary/10 focus:border-primary/30 transition-all text-sm text-slate-700 dark:text-slate-200 shadow-inner"
           />
@@ -210,7 +168,7 @@ const Documents: React.FC = () => {
 
       {/* Main Grid / Table */}
       <div className="bg-white rounded-2xl shadow-sm border border-slate-200/60 overflow-hidden">
-        {loading ? (
+        {list.failed ? <RequestError name="documents" retry={list.retry} /> : !list.data ? (
           <div className="flex items-center justify-center h-48">
             <Loader2 className="w-8 h-8 text-primary animate-spin" />
           </div>

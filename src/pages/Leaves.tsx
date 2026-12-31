@@ -1,5 +1,7 @@
+import { useListRequest } from '../hooks/useListFilters';
+import { RequestError } from '../components/ListFilters';
 import { useAuth } from '../context/AuthContext';
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { leaveService, userManagementService } from '../services/api';
 import type { Leave, LeaveType, LeaveSession, LeaveCategory, LeaveStatus, UserInfo } from '../types';
@@ -31,9 +33,6 @@ const Leaves: React.FC = () => {
   const [selectedUserFilter, setSelectedUserFilter] = useState<string>('');
   const [selectedStatusFilter, setSelectedStatusFilter] = useState<string>('');
 
-  const [leaves, setLeaves] = useState<Leave[]>([]);
-  const [users, setUsers] = useState<UserInfo[]>([]);
-  const [loading, setLoading] = useState(true);
 
   // Modal State
   const [showModal, setShowModal] = useState(false);
@@ -68,30 +67,14 @@ const Leaves: React.FC = () => {
     reason: '',
   });
 
-  const fetchData = async () => {
-    try {
-      setLoading(true);
-      const [leavesData, usersData] = await Promise.all([
-        leaveService.getLeaves({
-          month: selectedMonth,
-          year: selectedYear,
-          userId: selectedUserFilter || undefined,
-          status: selectedStatusFilter || undefined,
-        }),
-        userManagementService.getUsers().catch(() => [] as UserInfo[]),
-      ]);
-      setLeaves(leavesData || []);
-      setUsers(usersData || []);
-    } catch (err: any) {
-      console.error('Error fetching leaves:', err);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    fetchData();
-  }, [selectedMonth, selectedYear, selectedUserFilter, selectedStatusFilter]);
+  const load = useCallback((signal: AbortSignal) => leaveService.getLeaves({
+    month: selectedMonth, year: selectedYear, userId: selectedUserFilter || undefined,
+    status: selectedStatusFilter || undefined,
+  }, signal), [selectedMonth, selectedYear, selectedUserFilter, selectedStatusFilter]);
+  const list = useListRequest(load);
+  const employees = useListRequest(userManagementService.getUsers);
+  const leaves = list.data ?? [];
+  const users = employees.data ?? [];
 
   // Calculate default deduction based on employee and leave settings
   const calculateDefaultDeduction = (
@@ -229,7 +212,7 @@ const Leaves: React.FC = () => {
 
       setShowModal(false);
       setEditingLeave(null);
-      fetchData();
+      list.retry();
     } catch (err: any) {
       console.error('Error saving leave:', err);
       setErrorMsg(err?.response?.data?.message || 'Failed to save leave record');
@@ -244,7 +227,7 @@ const Leaves: React.FC = () => {
       setDeleting(true);
       await leaveService.deleteLeave(deletingLeave._id);
       setDeletingLeave(null);
-      fetchData();
+      list.retry();
     } catch (err: any) {
       console.error('Error deleting leave:', err);
     } finally {
@@ -289,7 +272,7 @@ const Leaves: React.FC = () => {
                 Total Leaves
               </p>
               <h3 className="text-2xl font-extrabold text-slate-800 mt-1">
-                {totalEquivalentDays} <span className="text-sm font-medium text-slate-500">days</span>
+                {list.data ? totalEquivalentDays : '—'} <span className="text-sm font-medium text-slate-500">days</span>
               </h3>
             </div>
             <div className="w-11 h-11 rounded-xl bg-indigo-50 border border-indigo-100 flex items-center justify-center text-indigo-600">
@@ -308,7 +291,7 @@ const Leaves: React.FC = () => {
                 Full-Day Leaves
               </p>
               <h3 className="text-2xl font-extrabold text-slate-800 mt-1">
-                {fullDaysCount} <span className="text-sm font-medium text-slate-500">days</span>
+                {list.data ? fullDaysCount : '—'} <span className="text-sm font-medium text-slate-500">days</span>
               </h3>
             </div>
             <div className="w-11 h-11 rounded-xl bg-blue-50 border border-blue-100 flex items-center justify-center text-blue-600">
@@ -325,7 +308,7 @@ const Leaves: React.FC = () => {
                 Half-Day Leaves
               </p>
               <h3 className="text-2xl font-extrabold text-slate-800 mt-1">
-                {halfDaysCount} <span className="text-sm font-medium text-slate-500">sessions</span>
+                {list.data ? halfDaysCount : '—'} <span className="text-sm font-medium text-slate-500">sessions</span>
               </h3>
             </div>
             <div className="w-11 h-11 rounded-xl bg-amber-50 border border-amber-100 flex items-center justify-center text-amber-600">
@@ -342,7 +325,7 @@ const Leaves: React.FC = () => {
                 Salary Deductions
               </p>
               <h3 className="text-2xl font-extrabold text-rose-600 mt-1">
-                {canEditRates ? totalDeductions.toLocaleString() + ' MMK' : 'Private'}
+                {!list.data ? '—' : canEditRates ? totalDeductions.toLocaleString() + ' MMK' : 'Private'}
               </h3>
             </div>
             <div className="w-11 h-11 rounded-xl bg-rose-50 border border-rose-100 flex items-center justify-center text-rose-600">
@@ -353,6 +336,7 @@ const Leaves: React.FC = () => {
         </div>
       </div>
 
+      {employees.failed && <RequestError name="employees" retry={employees.retry} />}
       {/* Filters Bar */}
       <div className="p-4 rounded-2xl bg-white border border-slate-200/80 shadow-sm flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-3">
@@ -428,7 +412,7 @@ const Leaves: React.FC = () => {
 
       {/* Leaves Records Table */}
       <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-hidden">
-        {loading ? (
+        {list.failed ? <RequestError name="leave records" retry={list.retry} /> : !list.data ? (
           <div className="p-12 text-center">
             <Loader2 className="w-8 h-8 animate-spin mx-auto text-primary mb-3" />
             <p className="text-sm text-slate-500">Loading leave records...</p>

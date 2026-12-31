@@ -1,4 +1,7 @@
-import React, { useState, useEffect } from 'react';
+import { DEFAULT_CATEGORIES } from '../utils/blogCategories';
+import { useListRequest } from '../hooks/useListFilters';
+import { RequestError } from '../components/ListFilters';
+import React, { useState, useCallback } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { createPortal } from 'react-dom';
 import {
@@ -25,7 +28,7 @@ import {
   Layers,
 } from 'lucide-react';
 import { blogService } from '../services/api';
-import type { Blog, BlogStats, BlogStatus, BlogProject } from '../types';
+import type { BlogStatus, BlogProject } from '../types';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000/api';
 
@@ -34,52 +37,23 @@ const Blogs: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
 
   // Active Project Tab: 'otas' | 'autoshop' (persisted in localStorage & synced with URL)
-  const [activeProject, setActiveProject] = useState<BlogProject>(() => {
-    const urlParam = searchParams.get('project');
-    if (urlParam === 'autoshop' || urlParam === 'otas') {
-      return urlParam;
-    }
-    const stored = localStorage.getItem('otas_blog_active_project');
-    if (stored === 'autoshop' || stored === 'otas') {
-      return stored;
-    }
-    return 'otas';
-  });
+  const projectParam = searchParams.get('project') || localStorage.getItem('otas_blog_active_project');
+  const activeProject: BlogProject = projectParam === 'autoshop' ? 'autoshop' : 'otas';
 
   const handleSelectProject = (project: BlogProject) => {
-    setActiveProject(project);
+    if (project === activeProject) return;
     localStorage.setItem('otas_blog_active_project', project);
+    setSelectedCategory('All');
     setPage(1);
     setSearchParams({ project }, { replace: true });
   };
 
-  // Sync if URL search params change
-  useEffect(() => {
-    const urlParam = searchParams.get('project');
-    if (urlParam === 'autoshop' || urlParam === 'otas') {
-      if (urlParam !== activeProject) {
-        setActiveProject(urlParam);
-        localStorage.setItem('otas_blog_active_project', urlParam);
-      }
-    }
-  }, [searchParams]);
-
-  const [blogs, setBlogs] = useState<Blog[]>([]);
-  const [stats, setStats] = useState<BlogStats>({
-    total: 0,
-    published: 0,
-    draft: 0,
-    archived: 0,
-    totalViews: 0,
-  });
-  const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('All');
   const [selectedStatus, setSelectedStatus] = useState<string>('All');
   const [sortBy, setSortBy] = useState('newest');
   const [viewMode, setViewMode] = useState<'grid' | 'table'>('grid');
   const [page, setPage] = useState(1);
-  const [totalPages, setTotalPages] = useState(1);
 
   // Modals & UI States
   const [deleteBlogId, setDeleteBlogId] = useState<string | null>(null);
@@ -88,48 +62,19 @@ const Blogs: React.FC = () => {
   const [apiModalTab, setApiModalTab] = useState<BlogProject>('otas');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
-  // Fetch blogs & stats
-  const fetchBlogs = async () => {
-    try {
-      setLoading(true);
-      const data = await blogService.getBlogs({
-        search,
-        category: selectedCategory,
-        status: selectedStatus,
-        sort: sortBy,
-        page,
-        limit: 9,
-        project: activeProject,
-      });
-
-      setBlogs(data.blogs);
-      setTotalPages(data.pagination.pages);
-    } catch (error) {
-      console.error('Error fetching blogs:', error);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const fetchStats = async () => {
-    try {
-      const data = await blogService.getBlogStats(activeProject);
-      setStats(data);
-    } catch (error) {
-      console.error('Error fetching blog stats:', error);
-    }
-  };
-
-  useEffect(() => {
-    fetchStats();
-  }, [activeProject]);
-
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      fetchBlogs();
-    }, 250);
-    return () => clearTimeout(timer);
-  }, [search, selectedCategory, selectedStatus, sortBy, page, activeProject]);
+  const load = useCallback((signal: AbortSignal) => blogService.getBlogs({
+    search: search.trim(), category: selectedCategory, status: selectedStatus,
+    sort: sortBy, page, limit: 9, project: activeProject,
+  }, signal), [search, selectedCategory, selectedStatus, sortBy, page, activeProject]);
+  const list = useListRequest(load, false, search ? 250 : 0);
+  const loadStats = useCallback((signal: AbortSignal) =>
+    blogService.getBlogStats(activeProject, signal), [activeProject]);
+  const report = useListRequest(loadStats);
+  const stats = report.data;
+  const blogs = list.data?.blogs ?? [];
+  const totalPages = list.data?.pagination.pages ?? 0;
+  const categories = new Set([...DEFAULT_CATEGORIES, ...(stats?.categories ?? []), selectedCategory]);
+  categories.delete('All');
 
   const handleDelete = async () => {
     if (!deleteBlogId) return;
@@ -137,8 +82,9 @@ const Blogs: React.FC = () => {
       setDeleting(true);
       await blogService.deleteBlog(deleteBlogId);
       setDeleteBlogId(null);
-      await fetchBlogs();
-      await fetchStats();
+      if (blogs.length === 1 && page > 1) setPage(page - 1);
+      list.retry();
+      report.retry();
     } catch (error) {
       console.error('Error deleting blog:', error);
     } finally {
@@ -197,7 +143,7 @@ const Blogs: React.FC = () => {
           <BookOpen className="w-4 h-4 text-primary" />
           <span>OTAS Hub</span>
           <span className={`text-[10px] px-1.5 py-0.2 rounded-full font-bold ${activeProject === 'otas' ? 'bg-blue-100 text-blue-700' : 'bg-slate-200/80 text-slate-600'}`}>
-            {activeProject === 'otas' ? stats.total : ''}
+            {activeProject === 'otas' ? stats?.total ?? '—' : ''}
           </span>
         </button>
 
@@ -213,7 +159,7 @@ const Blogs: React.FC = () => {
           <Layers className="w-4 h-4 text-indigo-600" />
           <span>AutoShop Blogs</span>
           <span className={`text-[10px] px-1.5 py-0.2 rounded-full font-bold ${activeProject === 'autoshop' ? 'bg-indigo-100 text-indigo-700' : 'bg-slate-200/80 text-slate-600'}`}>
-            {activeProject === 'autoshop' ? stats.total : ''}
+            {activeProject === 'autoshop' ? stats?.total ?? '—' : ''}
           </span>
         </button>
       </div>
@@ -288,7 +234,7 @@ const Blogs: React.FC = () => {
               <FileText className="w-4 h-4" />
             </div>
           </div>
-          <p className="text-2xl font-black text-slate-900">{stats.total}</p>
+          <p className="text-2xl font-black text-slate-900">{stats?.total ?? '—'}</p>
         </div>
 
         <div className="bg-white rounded-2xl p-4.5 border border-slate-200/80 shadow-2xs">
@@ -298,7 +244,7 @@ const Blogs: React.FC = () => {
               <CheckCircle2 className="w-4 h-4" />
             </div>
           </div>
-          <p className="text-2xl font-black text-emerald-600">{stats.published}</p>
+          <p className="text-2xl font-black text-emerald-600">{stats?.published ?? '—'}</p>
         </div>
 
         <div className="bg-white rounded-2xl p-4.5 border border-slate-200/80 shadow-2xs">
@@ -308,7 +254,7 @@ const Blogs: React.FC = () => {
               <Sparkles className="w-4 h-4" />
             </div>
           </div>
-          <p className="text-2xl font-black text-amber-600">{stats.draft}</p>
+          <p className="text-2xl font-black text-amber-600">{stats?.draft ?? '—'}</p>
         </div>
 
         <div className="bg-white rounded-2xl p-4.5 border border-slate-200/80 shadow-2xs">
@@ -318,7 +264,7 @@ const Blogs: React.FC = () => {
               <TrendingUp className="w-4 h-4" />
             </div>
           </div>
-          <p className="text-2xl font-black text-purple-600">{stats.totalViews.toLocaleString()}</p>
+          <p className="text-2xl font-black text-purple-600">{stats?.totalViews.toLocaleString() ?? '—'}</p>
         </div>
       </div>
 
@@ -370,18 +316,12 @@ const Blogs: React.FC = () => {
             className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-700 focus:bg-white focus:outline-none focus:ring-2 focus:ring-primary/20 cursor-pointer"
           >
             <option value="All">All Categories</option>
-            <option value="Technology">Technology</option>
-            <option value="Web Development">Web Development</option>
-            <option value="Design & UI/UX">Design & UI/UX</option>
-            <option value="Business & Sales">Business & Sales</option>
-            <option value="Tutorials">Tutorials</option>
-            <option value="Case Studies">Case Studies</option>
-            <option value="Company News">Company News</option>
+            {Array.from(categories, category => <option key={category}>{category}</option>)}
           </select>
 
           <select
             value={sortBy}
-            onChange={(e) => setSortBy(e.target.value)}
+            onChange={(e) => { setSortBy(e.target.value); setPage(1); }}
             className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-700 focus:bg-white focus:outline-none focus:ring-2 focus:ring-primary/20 cursor-pointer"
           >
             <option value="newest">Newest First</option>
@@ -417,7 +357,8 @@ const Blogs: React.FC = () => {
       </div>
 
       {/* ===== Blog Posts Display ===== */}
-      {loading ? (
+      {report.failed && <RequestError name="blog categories and stats" retry={report.retry} />}
+      {list.failed ? <RequestError name="blogs" retry={list.retry} /> : !list.data ? (
         <div className="py-20 flex flex-col items-center justify-center text-slate-400">
           <div className="w-8 h-8 border-3 border-primary/30 border-t-primary rounded-full animate-spin mb-3" />
           <p className="text-xs font-semibold">Loading articles...</p>
@@ -429,7 +370,7 @@ const Blogs: React.FC = () => {
           </div>
           <h3 className="text-lg font-bold text-slate-800 mb-1">No articles found</h3>
           <p className="text-xs text-slate-500 max-w-sm mx-auto mb-6">
-            {search || selectedStatus !== 'All'
+            {search || selectedCategory !== 'All' || selectedStatus !== 'All'
               ? 'Try adjusting your search query or status filter.'
               : 'You haven’t published any blog posts yet. Start writing your first post today!'}
           </p>

@@ -1,7 +1,9 @@
+import { useListRequest } from '../hooks/useListFilters';
+import { RequestError } from '../components/ListFilters';
 import React, { useEffect, useState, useCallback } from 'react';
 import { passwordService } from '../services/api';
 import { clientService } from '../services/api';
-import type { PasswordEntry, PasswordCategory, Client } from '../types';
+import type { PasswordEntry, PasswordCategory } from '../types';
 import { Plus, Search, Eye, EyeOff, Copy, Pencil, Trash2, Lock, ShieldCheck, Globe, Key, Mail, Users, FolderOpen, Database } from 'lucide-react';
 import PasswordVaultModal from '../components/PasswordVaultModal';
 import UnlockPinModal from '../components/UnlockPinModal';
@@ -19,9 +21,6 @@ const CATEGORIES: { value: PasswordCategory | ''; label: string }[] = [
 ];
 
 const Passwords: React.FC = () => {
-  const [passwords, setPasswords] = useState<PasswordEntry[]>([]);
-  const [clients, setClients] = useState<Client[]>([]);
-  const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<PasswordCategory | ''>('');
   const [showAddModal, setShowAddModal] = useState(false);
@@ -33,37 +32,14 @@ const Passwords: React.FC = () => {
   const [revealTimers, setRevealTimers] = useState<Record<string, ReturnType<typeof setTimeout>>>({});
   const [deleteConfirm, setDeleteConfirm] = useState<string | null>(null);
 
-  const fetchPasswords = useCallback(async () => {
-    try {
-      setLoading(true);
-      const params: any = {};
-      if (search) params.search = search;
-      if (categoryFilter) params.category = categoryFilter;
-      const data = await passwordService.getPasswords(params);
-      setPasswords(data);
-    } catch (err) {
-      console.error('Failed to fetch passwords', err);
-    } finally {
-      setLoading(false);
-    }
-  }, [search, categoryFilter]);
-
-  const fetchClients = useCallback(async () => {
-    try {
-      const data = await clientService.getClients();
-      setClients(data);
-    } catch (err) {
-      console.error('Failed to fetch clients', err);
-    }
-  }, []);
-
-  useEffect(() => {
-    fetchPasswords();
-  }, [fetchPasswords]);
-
-  useEffect(() => {
-    fetchClients();
-  }, [fetchClients]);
+  const load = useCallback((signal: AbortSignal) => passwordService.getPasswords({
+    search: search.trim() || undefined, category: categoryFilter || undefined,
+  }, signal), [search, categoryFilter]);
+  const list = useListRequest(load, false, search ? 250 : 0);
+  const passwords = list.data ?? [];
+  const clientList = useListRequest(useCallback((signal: AbortSignal) =>
+    clientService.getClients(undefined, signal), []));
+  const clients = clientList.data ?? [];
 
   useEffect(() => {
     return () => {
@@ -121,7 +97,7 @@ const Passwords: React.FC = () => {
       }
       setShowAddModal(false);
       setEditingEntry(null);
-      fetchPasswords();
+      list.retry();
     } catch (err) {
       console.error('Failed to save password', err);
     }
@@ -131,7 +107,7 @@ const Passwords: React.FC = () => {
     try {
       await passwordService.deletePassword(id);
       setDeleteConfirm(null);
-      fetchPasswords();
+      list.retry();
     } catch (err) {
       console.error('Failed to delete password', err);
     }
@@ -222,7 +198,8 @@ const Passwords: React.FC = () => {
         </select>
       </div>
 
-      {loading ? (
+      {clientList.failed && <RequestError name="clients" retry={clientList.retry} />}
+      {list.failed ? <RequestError name="vault entries" retry={list.retry} /> : !list.data ? (
         <div className="text-center py-20 text-slate-400">Loading...</div>
       ) : passwords.length === 0 ? (
         <div className="text-center py-20">

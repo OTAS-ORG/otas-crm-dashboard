@@ -1,8 +1,9 @@
-import React, { useEffect, useState } from "react";
+import { useListRequest } from '../hooks/useListFilters';
+import { RequestError } from '../components/ListFilters';
+import React, { useCallback, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { ticketService } from "../services/api";
 import CalendarModal from "../components/CalendarModal";
-import type { Ticket, Department } from "../types";
 import {
   Plus,
   Search,
@@ -67,9 +68,6 @@ export const getDueDateInfo = (dueDateStr?: string, status?: string) => {
 
 const Tickets: React.FC = () => {
   const navigate = useNavigate();
-  const [tickets, setTickets] = useState<Ticket[]>([]);
-  const [departments, setDepartments] = useState<Department[]>([]);
-  const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
   const [showCreateModal, setShowCreateModal] = useState(false);
@@ -83,28 +81,13 @@ const Tickets: React.FC = () => {
   });
   const [creating, setCreating] = useState(false);
 
-  const fetchData = async () => {
-    try {
-      setLoading(true);
-      const params: any = {};
-      if (searchQuery) params.search = searchQuery;
-      if (statusFilter) params.status = statusFilter;
-      const [ticketData, deptData] = await Promise.all([
-        ticketService.getTickets(params),
-        ticketService.getDepartments(),
-      ]);
-      setTickets(ticketData);
-      setDepartments(deptData);
-    } catch (error) {
-      console.error("Error fetching tickets:", error);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    fetchData();
-  }, [searchQuery, statusFilter]);
+  const load = useCallback((signal: AbortSignal) => ticketService.getTickets({
+    search: searchQuery.trim() || undefined, status: statusFilter || undefined,
+  }, signal), [searchQuery, statusFilter]);
+  const list = useListRequest(load, false, searchQuery ? 250 : 0);
+  const tickets = list.data ?? [];
+  const teams = useListRequest(ticketService.getDepartments);
+  const departments = teams.data ?? [];
 
   const handleCreate = async () => {
     if (!form.title.trim() || !form.description.trim()) return;
@@ -125,7 +108,7 @@ const Tickets: React.FC = () => {
         department_id: "",
         dueDate: "",
       });
-      fetchData();
+      list.retry();
     } catch (error) {
       console.error("Error creating ticket:", error);
     } finally {
@@ -150,6 +133,7 @@ const Tickets: React.FC = () => {
         </button>
       </div>
 
+      {teams.failed && <RequestError name="departments" retry={teams.retry} />}
       {/* Filters */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
         <div className="relative col-span-2">
@@ -178,7 +162,7 @@ const Tickets: React.FC = () => {
       {/* Table */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
         <div className="overflow-x-auto">
-          {loading ? (
+          {list.failed ? <RequestError name="tickets" retry={list.retry} /> : !list.data ? (
             <div className="flex items-center justify-center py-20">
               <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
             </div>

@@ -1,4 +1,6 @@
-import React, { useEffect, useState } from "react";
+import { useListRequest } from '../hooks/useListFilters';
+import { RequestError } from '../components/ListFilters';
+import React, { useCallback, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { salaryService } from "../services/api";
 import type { Salary, SalarySummary } from "../types";
@@ -26,17 +28,33 @@ const toMMK = (amount: number, currency?: string, exchangeRate?: number) => {
 
 const Salaries: React.FC = () => {
   const navigate = useNavigate();
-  const [salaries, setSalaries] = useState<Salary[]>([]);
-  const [summary, setSummary] = useState<SalarySummary | null>(null);
-  const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
   const [departmentFilter, setDepartmentFilter] = useState("");
   const [monthFilter, setMonthFilter] = useState("");
   const [currentPage, setCurrentPage] = useState(1);
-  const [totalPages, setTotalPages] = useState(1);
   const [selectedYear, setSelectedYear] = useState(new Date().getFullYear());
   const [showDeleteModal, setShowDeleteModal] = useState<Salary | null>(null);
+
+  const filters = useMemo(() => ({
+    year: selectedYear, month: Number(monthFilter) || undefined,
+    search: searchQuery.trim() || undefined, status: statusFilter || undefined,
+    department: departmentFilter || undefined,
+  }), [selectedYear, monthFilter, searchQuery, statusFilter, departmentFilter]);
+  const loadRows = useCallback((signal: AbortSignal) =>
+    salaryService.getSalaries({ ...filters, page: currentPage, limit: 20 }, signal), [filters, currentPage]);
+  const loadSummary = useCallback((signal: AbortSignal) =>
+    salaryService.getSummary(filters, signal), [filters]);
+  const list = useListRequest(loadRows, false, filters.search ? 250 : 0);
+  const report = useListRequest(loadSummary, false, filters.search ? 250 : 0);
+  const choices = useListRequest(salaryService.getFilters);
+  const salaries = list.data?.salaries ?? [];
+  const totalPages = list.data?.pages ?? 0;
+  const summary = report.data;
+  const thisYear = new Date().getFullYear();
+  const years = [...new Set([thisYear - 2, thisYear - 1, thisYear, thisYear + 1,
+    selectedYear, ...(choices.data?.years ?? [])])].sort((a, b) => a - b);
+  const allDepts = [...new Set([...(choices.data?.departments ?? []), departmentFilter].filter(Boolean))];
 
   const amountLines = (key: Exclude<keyof SalarySummary["totals"], "count">, prefix = "") => {
     if (!summary) return null;
@@ -46,54 +64,19 @@ const Salaries: React.FC = () => {
     ));
   };
 
-  const fetchData = async () => {
-    try {
-      setLoading(true);
-      const params: any = { page: currentPage, limit: 20 };
-      if (searchQuery) params.search = searchQuery;
-      if (statusFilter) params.status = statusFilter;
-      if (departmentFilter) params.department = departmentFilter;
-      if (monthFilter) params.month = parseInt(monthFilter);
-
-      const [salaryData, summaryData] = await Promise.all([
-        salaryService.getSalaries(params),
-        salaryService.getSummary(selectedYear),
-      ]);
-      setSalaries(salaryData.salaries);
-      setTotalPages(salaryData.pages);
-      setSummary(summaryData);
-    } catch (error) {
-      console.error("Error fetching salaries:", error);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    fetchData();
-  }, [
-    searchQuery,
-    statusFilter,
-    departmentFilter,
-    monthFilter,
-    currentPage,
-    selectedYear,
-  ]);
-
   const handleDelete = async () => {
     if (!showDeleteModal) return;
     try {
       await salaryService.deleteSalary(showDeleteModal._id);
       setShowDeleteModal(null);
-      fetchData();
+      if (currentPage > 1 && salaries.length === 1) setCurrentPage(currentPage - 1);
+      list.retry();
+      report.retry();
+      choices.retry();
     } catch (error) {
       console.error("Error deleting salary:", error);
     }
   };
-
-  const allDepts = [
-    ...new Set(salaries.map((s) => s.department).filter(Boolean)),
-  ] as string[];
 
   return (
     <div className="max-w-7xl mx-auto space-y-6">
@@ -112,6 +95,8 @@ const Salaries: React.FC = () => {
         </button>
       </div>
 
+      {choices.failed && <RequestError name="payroll filters" retry={choices.retry} />}
+      {report.failed && <RequestError name="payroll totals" retry={report.retry} />}
       {/* Summary Cards */}
       {summary && (
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
@@ -123,7 +108,7 @@ const Salaries: React.FC = () => {
               {amountLines("totalNetPay", "")}
             </p>
             <p className="text-xs text-slate-400 mt-0.5">
-              {summary.totals.count} payslips
+              {summary.totals.count} {summary.totals.count === 1 ? 'payslip' : 'payslips'}
             </p>
           </div>
           <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5">
@@ -218,7 +203,7 @@ const Salaries: React.FC = () => {
           }}
           className="px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary"
         >
-          {[2024, 2025, 2026, 2027].map((y) => (
+          {years.map((y) => (
             <option key={y} value={y}>
               {y}
             </option>
@@ -229,7 +214,7 @@ const Salaries: React.FC = () => {
       {/* Table */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
         <div className="overflow-x-auto">
-          {loading ? (
+          {list.failed ? <RequestError name="salaries" retry={list.retry} /> : !list.data ? (
             <div className="flex items-center justify-center py-20">
               <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
             </div>
@@ -360,7 +345,7 @@ const Salaries: React.FC = () => {
           )}
         </div>
         {/* Pagination */}
-        {totalPages > 1 && !loading && (
+        {totalPages > 1 && (
           <div className="flex items-center justify-between px-5 py-3 border-t border-slate-100">
             <p className="text-sm text-slate-500">
               Page {currentPage} of {totalPages}
