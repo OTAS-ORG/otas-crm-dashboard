@@ -1,36 +1,30 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { invoiceService } from '../services/api';
 import type { Invoice } from '../types';
-import { FileText, Plus, Search, Filter } from 'lucide-react';
+import { FileText, Plus } from 'lucide-react';
+import { FilterBar, RequestError, ResultBar } from '../components/ListFilters';
+import { useListFilters, useListRequest } from '../hooks/useListFilters';
+import { downloadCSV, toMMK } from '../utils/listFilters';
+
+function invoiceMMK(invoice: Invoice) {
+  return toMMK(invoice.grandTotal, invoice.currency, invoice.exchangeRate);
+}
+
+function exportInvoices(invoices: Invoice[]) {
+  downloadCSV('invoices', [
+    ['Invoice #', 'Date', 'Type', 'Service', 'Client', 'Status', 'Payment status', 'Payment channel', 'Currency', 'Amount', 'Exchange rate', 'Total MMK'],
+    ...invoices.map(inv => [inv.invoiceNumber, inv.date.slice(0, 10), inv.type, inv.serviceType,
+      inv.companyName, inv.status, inv.paymentStatus, inv.paymentDetails?.channel, inv.currency, inv.grandTotal, inv.exchangeRate, invoiceMMK(inv)]),
+  ]);
+}
 
 const Invoices: React.FC = () => {
   const navigate = useNavigate();
-  const [invoices, setInvoices] = useState<Invoice[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [statusFilter, setStatusFilter] = useState('');
-  const [typeFilter, setTypeFilter] = useState<Invoice['type'] | ''>('');
-
-  const fetchInvoices = async () => {
-    try {
-      setLoading(true);
-      const data = await invoiceService.getInvoices({
-        search: searchQuery || undefined,
-        status: statusFilter || undefined,
-        type: typeFilter || undefined,
-      });
-      setInvoices(data);
-    } catch (error) {
-      console.error('Error fetching invoices:', error);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    fetchInvoices();
-  }, [searchQuery, statusFilter, typeFilter]);
+  const state = useListFilters();
+  const { filters, invalid } = state;
+  const load = useCallback((signal: AbortSignal) => invoiceService.getInvoices(filters, signal), [filters]);
+  const { data: invoices, failed, retry } = useListRequest(load, invalid, filters.search ? 250 : 0);
 
   const getStatusColor = (status: string, type: 'status' | 'payment' | 'payout') => {
     if (type === 'status') {
@@ -68,49 +62,24 @@ const Invoices: React.FC = () => {
         </button>
       </div>
 
-      {/* Search & Filter */}
-      <div className="flex flex-col sm:flex-row gap-4 mb-6">
-        <div className="relative flex-1">
-          <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
-          <input
-            type="text"
-            placeholder="Search by invoice number or company name..."
-            className="w-full pl-10 pr-4 py-2.5 bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 transition-all text-sm"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-          />
-        </div>
-        <div className="relative">
-          <Filter className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
-          <select
-            className="pl-10 pr-8 py-2.5 bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 transition-all text-sm appearance-none"
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
-          >
-            <option value="">All Status</option>
-            <option value="Draft">Draft</option>
-            <option value="Sent">Sent</option>
-            <option value="Paid">Paid</option>
-            <option value="Cancelled">Cancelled</option>
-          </select>
-        </div>
-        <div className="relative">
-          <Filter className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
-          <select
-            className="pl-10 pr-8 py-2.5 bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 transition-all text-sm appearance-none"
-            value={typeFilter}
-            onChange={(e) => setTypeFilter(e.target.value as typeof typeFilter)}
-          >
-            <option value="">All Types</option>
-            <option value="customize_project">Customize Project</option>
-            <option value="hardware_sale">Hardware Sales</option>
-            <option value="service_fee">Server / Domain / Maintenance</option>
-          </select>
-        </div>
-      </div>
+      <FilterBar state={state} placeholder="Search invoice number, company or contact" fields={[
+        { key: 'status', label: 'Status', options: ['Draft', 'Sent', 'Paid', 'Cancelled'] },
+        { key: 'type', label: 'Invoice type', options: [
+          { value: 'customize_project', label: 'Customize Project' },
+          { value: 'hardware_sale', label: 'Hardware Sales' },
+          { value: 'service_fee', label: 'Server / Domain / Maintenance' },
+        ] },
+        { key: 'paymentStatus', label: 'Payment status', options: ['Pending', 'Received'] },
+        { key: 'paymentMethod', label: 'Payment channel', options: [
+          'Cash', 'KBZPay (Kpay)', 'WavePay', 'AYAPay', 'KBZ Bank Transfer', 'AYA Bank Transfer',
+        ] },
+      ]} />
 
-      {/* Invoice Table */}
-      {loading ? (
+      {invoices && <ResultBar count={invoices.length}
+        total={invoices.reduce((sum, inv) => sum + invoiceMMK(inv), 0)}
+        exportRows={() => exportInvoices(invoices)} />}
+
+      {invalid ? null : failed ? <RequestError name="invoices" retry={retry} /> : !invoices ? (
         <div className="flex justify-center items-center h-64">
           <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-indigo-600"></div>
         </div>
@@ -152,9 +121,7 @@ const Invoices: React.FC = () => {
                     <td className="px-5 py-4">
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <span className="text-sm font-bold text-slate-800">
-                          {inv.currency === 'USD'
-                            ? `${Math.round(inv.grandTotal * (inv.exchangeRate || 0)).toLocaleString()} MMK`
-                            : `${inv.grandTotal?.toLocaleString()} MMK`}
+                          {invoiceMMK(inv).toLocaleString()} MMK
                         </span>
                         {inv.items?.some((item) => item.isFoc) && (
                           <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700">
@@ -178,10 +145,13 @@ const Invoices: React.FC = () => {
                       <span className={`text-[11px] font-bold px-3 py-1 rounded-full ${getStatusColor(inv.paymentStatus, 'payment')}`}>
                         {inv.paymentStatus}
                       </span>
+                      {inv.paymentDetails?.channel && (
+                        <div className="mt-1 text-xs text-slate-500">{inv.paymentDetails.channel}</div>
+                      )}
                     </td>
                     <td className="px-5 py-4">
                       <span className="text-sm text-slate-500 font-medium">
-                        {new Date(inv.date).toLocaleDateString()}
+                        {new Date(inv.date).toLocaleDateString(undefined, { timeZone: 'UTC' })}
                       </span>
                     </td>
                   </tr>
@@ -195,15 +165,8 @@ const Invoices: React.FC = () => {
           <div className="w-20 h-20 bg-white rounded-full shadow-sm flex items-center justify-center mb-6">
             <FileText className="w-10 h-10 text-slate-300" />
           </div>
-          <h3 className="text-xl font-bold text-slate-700 mb-2">No invoices yet</h3>
-          <p className="text-slate-500 max-w-sm mb-6">Create your first invoice to start tracking payments.</p>
-          <button
-            onClick={() => navigate('/invoices/new')}
-            className="flex items-center px-5 py-2.5 bg-indigo-600 text-white rounded-xl hover:bg-indigo-700 transition-colors font-medium shadow-sm"
-          >
-            <Plus className="w-4 h-4 mr-2" />
-            Create Invoice
-          </button>
+          <h3 className="text-xl font-bold text-slate-700 mb-2">No invoices found</h3>
+          <p className="text-slate-500">Try another search or reset the filters.</p>
         </div>
       )}
     </div>

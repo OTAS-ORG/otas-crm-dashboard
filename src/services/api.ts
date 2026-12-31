@@ -1,3 +1,4 @@
+import type { ListFilters } from '../utils/listFilters';
 import axios from "axios";
 import type {
   Client,
@@ -150,9 +151,9 @@ export const clientService = {
   },
 
   // Invoice Methods
-  getInvoices: async (params?: { search?: string; status?: string; type?: Invoice["type"] }) => {
+  getInvoices: async (params?: ListFilters, signal?: AbortSignal) => {
     const response = await api.get<ApiResponse<Invoice[]>>("/invoices", {
-      params,
+      params, signal,
     });
     return response.data.data;
   },
@@ -484,21 +485,10 @@ export const onboardingService = {
 };
 
 export const expenseService = {
-  getExpenses: async (params?: {
-    dateFrom?: string;
-    dateTo?: string;
-    category?: string;
-    department?: string;
-    status?: string;
-    userId?: string;
-    createdBy?: string;
-    search?: string;
-    page?: number;
-    limit?: number;
-  }) => {
+  getExpenses: async (params?: ListFilters & { page?: number; limit?: number }, signal?: AbortSignal) => {
     const response = await api.get<ApiResponse<{ expenses: Expense[]; total: number; page: number; pages: number }>>(
       "/expenses",
-      { params },
+      { params, signal },
     );
     return response.data.data;
   },
@@ -530,9 +520,9 @@ export const expenseService = {
     const response = await api.delete<ApiResponse<null>>(`/expenses/categories/${id}`);
     return response.data;
   },
-  getSummary: async (year?: number) => {
+  getSummary: async (params: ListFilters, signal?: AbortSignal) => {
     const response = await api.get<ApiResponse<ExpenseSummary>>("/expenses/summary", {
-      params: year ? { year } : {},
+      params: { ...params, scope: "filtered" }, signal,
     });
     return response.data.data;
   },

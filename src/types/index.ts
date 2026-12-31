@@ -270,9 +270,9 @@ export interface ExpenseDepartment {
 }
 
 export interface ExpenseSummary {
-  year: number;
+  year: number | null;
   totalExpensesMMK: number;
-  monthlyData: { _id: { month: number }; total: number; count: number }[];
+  monthlyData: { _id: { year: number; month: number }; total: number; count: number }[];
   categoryBreakdown: { _id: string; total: number; count: number }[];
 }
 

@@ -1,104 +1,102 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { expenseService, userManagementService } from '../services/api';
-import type { Expense, ExpenseSummary, ExpenseCategory, ExpenseDepartment, UserInfo } from '../types';
-import { Plus, Search, TrendingDown, Tag, Receipt, ChevronLeft, ChevronRight, Trash2 } from 'lucide-react';
+import type { Expense, ExpenseSummary } from '../types';
+import { Plus, Receipt, Trash2 } from 'lucide-react';
+import { FilterBar, RequestError, ResultBar } from '../components/ListFilters';
+import { useListFilters, useListRequest } from '../hooks/useListFilters';
+import { downloadCSV, toMMK, type ListFilters } from '../utils/listFilters';
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+async function exportExpenses(filters: ListFilters, count: number, signal: AbortSignal) {
+  const rows: Expense[] = [];
+  for (let page = 1; rows.length < count; page++) {
+    const data = await expenseService.getExpenses({ ...filters, page, limit: 200 }, signal);
+    if (data.total !== count || !data.expenses.length) throw new Error('Expense list changed');
+    rows.push(...data.expenses);
+  }
+  if (rows.length !== count || new Set(rows.map(row => row._id)).size !== count) {
+    throw new Error('Expense list changed');
+  }
+  signal.throwIfAborted();
+  downloadCSV('expenses', [
+    ['Date', 'Description', 'Category', 'Department', 'User', 'Status', 'Payment method', 'Currency', 'Amount', 'Exchange rate', 'Total MMK'],
+    ...rows.map(e => [e.date.slice(0, 10), e.description, e.category, e.department, e.createdBy?.username || 'System',
+      e.status || 'Pending', e.paymentMethod, e.currency, e.amount, e.exchangeRate, toMMK(e.amount, e.currency, e.exchangeRate)]),
+  ]);
+}
+
+function Breakdown({ summary }: { summary: ExpenseSummary }) {
+  const months = summary.monthlyData.map(({ _id, total }) => ({
+    name: MONTHS[_id.month - 1] + ' ' + _id.year,
+    total,
+  }));
+  const max = Math.max(1, ...months.map(m => m.total));
+  return (
+    <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-5">
+      <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+        <h3 className="mb-3 text-sm font-semibold text-slate-800">Top Categories</h3>
+        {summary.categoryBreakdown.slice(0, 3).map(c => (
+          <div key={c._id} className="flex justify-between gap-2 py-1 text-sm text-slate-600">
+            <span className="truncate">{c._id}</span>
+            <span className="shrink-0 font-medium">{c.total.toLocaleString()} MMK</span>
+          </div>
+        ))}
+      </div>
+      <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm md:col-span-2">
+        <h3 className="mb-3 text-sm font-semibold text-slate-800">Monthly Expenses</h3>
+        <div className="flex gap-3 overflow-x-auto">
+          {months.map(m => (
+            <div key={m.name} className="flex min-w-max flex-1 flex-col items-center gap-1 text-xs text-slate-600">
+              <div className="flex h-16 w-full max-w-16 items-end">
+                <div className="w-full rounded-t bg-primary/80 min-h-[2px]"
+                  style={{ height: (m.total / max) * 100 + '%' }} title={m.total.toLocaleString() + ' MMK'} />
+              </div>
+              <span>{m.name}</span>
+              <span className="text-[11px] font-medium">{m.total.toLocaleString()} MMK</span>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
 
 const Expenses: React.FC = () => {
   const navigate = useNavigate();
   const { user } = useAuth();
-  const canViewAll = user?.role === 'Admin' || (user?.departments && user.departments.includes('Finance'));
-
-  const [expenses, setExpenses] = useState<Expense[]>([]);
-  const [categories, setCategories] = useState<ExpenseCategory[]>([]);
-  const [departments, setDepartments] = useState<ExpenseDepartment[]>([]);
-  const [users, setUsers] = useState<UserInfo[]>([]);
-  const [summary, setSummary] = useState<ExpenseSummary | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [categoryFilter, setCategoryFilter] = useState('');
-  const [statusFilter, setStatusFilter] = useState('');
-  const [departmentFilter, setDepartmentFilter] = useState('');
-  const [userFilter, setUserFilter] = useState('');
-  const [dateFrom, setDateFrom] = useState('');
-  const [dateTo, setDateTo] = useState('');
-  const [currentPage, setCurrentPage] = useState(1);
-  const [totalPages, setTotalPages] = useState(1);
-  const [selectedYear, setSelectedYear] = useState(new Date().getFullYear());
+  const canViewAll = user?.role === 'Admin' || user?.departments?.includes('Finance');
+  const state = useListFilters();
+  const { filters, invalid, page: currentPage, setPage: setCurrentPage } = state;
   const [showDeleteModal, setShowDeleteModal] = useState<Expense | null>(null);
-
-  const fetchData = async () => {
-    try {
-      setLoading(true);
-      const params: any = { page: currentPage, limit: 20 };
-      if (searchQuery) params.search = searchQuery;
-      if (categoryFilter) params.category = categoryFilter;
-      if (statusFilter) params.status = statusFilter;
-      if (departmentFilter) params.department = departmentFilter;
-      if (canViewAll && userFilter) params.userId = userFilter;
-      if (dateFrom) params.dateFrom = dateFrom;
-      if (dateTo) params.dateTo = dateTo;
-
-      const [expenseData, categoryData, summaryData, departmentData, usersData] = await Promise.all([
-        expenseService.getExpenses(params),
-        expenseService.getCategories(),
-        expenseService.getSummary(selectedYear),
-        expenseService.getDepartments(),
-        canViewAll ? userManagementService.getUsers().catch(() => [] as UserInfo[]) : Promise.resolve([] as UserInfo[]),
-      ]);
-      setExpenses(expenseData.expenses);
-      setTotalPages(expenseData.pages);
-      setCategories(categoryData);
-      setSummary(summaryData);
-      setDepartments(departmentData);
-      if (usersData && usersData.length > 0) {
-        setUsers(usersData);
-      }
-    } catch (error) {
-      console.error('Error fetching expenses:', error);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    fetchData();
-  }, [searchQuery, categoryFilter, statusFilter, departmentFilter, userFilter, dateFrom, dateTo, currentPage, selectedYear]);
+  const delay = filters.search ? 250 : 0;
+  const loadRows = useCallback((signal: AbortSignal) =>
+    expenseService.getExpenses({ ...filters, page: currentPage, limit: 20 }, signal), [filters, currentPage]);
+  const loadSummary = useCallback((signal: AbortSignal) =>
+    expenseService.getSummary(filters, signal), [filters]);
+  const list = useListRequest(loadRows, invalid, delay);
+  const report = useListRequest(loadSummary, invalid, delay);
+  const categories = useListRequest(expenseService.getCategories);
+  const departments = useListRequest(expenseService.getDepartments);
+  const users = useListRequest(userManagementService.getUsers, !canViewAll);
+  const { data } = list;
+  const expenses = data?.expenses ?? [];
+  const totalPages = data?.pages ?? 0;
 
   const handleDelete = async () => {
     if (!showDeleteModal) return;
     try {
       await expenseService.deleteExpense(showDeleteModal._id);
       setShowDeleteModal(null);
-      fetchData();
+      if (currentPage > 1 && expenses.length === 1) setCurrentPage(currentPage - 1);
+      list.retry();
+      report.retry();
     } catch (error) {
       console.error('Error deleting expense:', error);
     }
   };
-
-  const toMMK = (amount: number, currency?: string, exchangeRate?: number) => {
-    if (currency === 'USD') return Math.round(amount * (exchangeRate || 0));
-    return amount;
-  };
-
-  const monthlyTotals = (() => {
-    if (!summary) return [];
-    const byMonth: Record<number, number> = {};
-    summary.monthlyData.forEach((m) => { byMonth[m._id.month] = m.total; });
-    return MONTHS.map((name, i) => ({ name, total: byMonth[i + 1] || 0 }));
-  })();
-
-  const maxMonthly = Math.max(...monthlyTotals.map((m) => m.total), 1);
-
-  const categoryTotals = (() => {
-    if (!summary) return [];
-    return summary.categoryBreakdown.map((c) => ({ category: c._id, total: c.total, count: c.count }));
-  })();
-
-  const totalExpenses = summary?.totalExpensesMMK || 0;
 
   return (
     <div className="max-w-7xl mx-auto">
@@ -118,146 +116,32 @@ const Expenses: React.FC = () => {
         </button>
       </div>
 
-      {/* Summary Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-6">
-        <div className="bg-white rounded-2xl shadow-sm border border-slate-200/60 p-5">
-          <div className="flex items-center gap-3 mb-3">
-            <div className="w-10 h-10 rounded-xl bg-red-50 flex items-center justify-center">
-              <TrendingDown className="w-5 h-5 text-red-500" />
-            </div>
-            <div>
-              <p className="text-sm text-slate-500">Total Expenses ({selectedYear})</p>
-              <p className="text-xl font-bold text-slate-800">{totalExpenses.toLocaleString()} MMK</p>
-            </div>
-          </div>
-          <div className="flex gap-3">
-            <button onClick={() => setSelectedYear(selectedYear - 1)} className="text-slate-400 hover:text-slate-600 p-1">
-              <ChevronLeft className="w-4 h-4" />
-            </button>
-            <span className="text-sm font-medium text-slate-600">{selectedYear}</span>
-            <button onClick={() => setSelectedYear(selectedYear + 1)} className="text-slate-400 hover:text-slate-600 p-1">
-              <ChevronRight className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-
-        <div className="bg-white rounded-2xl shadow-sm border border-slate-200/60 p-5">
-          <div className="flex items-center gap-3 mb-3">
-            <div className="w-10 h-10 rounded-xl bg-amber-50 flex items-center justify-center">
-              <Tag className="w-5 h-5 text-amber-500" />
-            </div>
-            <div>
-              <p className="text-sm text-slate-500">Top Categories</p>
-            </div>
-          </div>
-          <div className="space-y-2">
-            {categoryTotals.slice(0, 3).map((c) => (
-              <div key={c.category} className="flex items-center justify-between text-sm">
-                <span className="text-slate-600 truncate">{c.category}</span>
-                <span className="font-medium text-slate-800">{c.total.toLocaleString()} MMK</span>
-              </div>
-            ))}
-            {categoryTotals.length === 0 && (
-              <p className="text-sm text-slate-400">No expenses yet</p>
-            )}
-          </div>
-        </div>
-      </div>
-
-      {/* Monthly Bar Chart */}
-      <div className="bg-white rounded-2xl shadow-sm border border-slate-200/60 p-5 mb-6">
-        <h3 className="text-sm font-semibold text-slate-700 mb-4">Monthly Expenses ({selectedYear})</h3>
-        <div className="flex items-end gap-2 h-40">
-          {monthlyTotals.map((m) => (
-            <div key={m.name} className="flex-1 flex flex-col items-center gap-1">
-              <div className="w-full flex items-end" style={{ height: '120px' }}>
-                {m.total > 0 && (
-                  <div
-                    className="w-full bg-primary/80 rounded-t-sm min-h-[2px]"
-                    style={{ height: `${(m.total / maxMonthly) * 100}%` }}
-                    title={`${m.total.toLocaleString()} MMK`}
-                  />
-                )}
-              </div>
-              <span className="text-[10px] text-slate-500">{m.name}</span>
-            </div>
-          ))}
-        </div>
-      </div>
-
-      {/* Filters */}
-      <div className="bg-white rounded-2xl shadow-sm border border-slate-200/60 p-4 mb-6">
-        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-7 gap-3">
-          <div className="relative">
-            <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-            <input
-              type="text"
-              placeholder="Search expenses..."
-              value={searchQuery}
-              onChange={(e) => { setSearchQuery(e.target.value); setCurrentPage(1); }}
-              className="w-full pl-9 pr-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary"
-            />
-          </div>
-          <select
-            value={categoryFilter}
-            onChange={(e) => { setCategoryFilter(e.target.value); setCurrentPage(1); }}
-            className="px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary"
-          >
-            <option value="">All Categories</option>
-            {categories.map((c) => (
-              <option key={c._id} value={c.name}>{c.name}</option>
-            ))}
-          </select>
-          <select
-            value={departmentFilter}
-            onChange={(e) => { setDepartmentFilter(e.target.value); setCurrentPage(1); }}
-            className="px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary"
-          >
-            <option value="">All Departments</option>
-            {departments.map((d) => (
-              <option key={d._id} value={d.name}>{d.name}</option>
-            ))}
-          </select>
-          {canViewAll && (
-            <select
-              value={userFilter}
-              onChange={(e) => { setUserFilter(e.target.value); setCurrentPage(1); }}
-              className="px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary"
-            >
-              <option value="">All Users</option>
-              {users.map((u) => (
-                <option key={u._id} value={u._id}>{u.username}</option>
-              ))}
-            </select>
-          )}
-          <select
-            value={statusFilter}
-            onChange={(e) => { setStatusFilter(e.target.value); setCurrentPage(1); }}
-            className="px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary"
-          >
-            <option value="">All Status</option>
-            <option value="Pending">Pending</option>
-            <option value="Approved">Approved</option>
-            <option value="Rejected">Rejected</option>
-          </select>
-          <input
-            type="date"
-            value={dateFrom}
-            onChange={(e) => { setDateFrom(e.target.value); setCurrentPage(1); }}
-            className="px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary"
-          />
-          <input
-            type="date"
-            value={dateTo}
-            onChange={(e) => { setDateTo(e.target.value); setCurrentPage(1); }}
-            className="px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary"
-          />
-        </div>
-      </div>
+      <FilterBar state={state} placeholder="Search expenses, notes or categories" fields={[
+        { key: 'category', label: 'Category', options: categories.data?.map(c => c.name) ?? [] },
+        { key: 'department', label: 'Department', options: departments.data?.map(d => d.name) ?? [] },
+        ...(canViewAll ? [{
+          key: 'userId' as const, label: 'User',
+          options: users.data?.map(u => ({ value: u._id, label: u.username })) ?? [],
+        }] : []),
+        { key: 'status', label: 'Status', options: ['Pending', 'Approved', 'Rejected'] },
+        { key: 'paymentMethod', label: 'Payment method', options: [
+          'Cash', 'KBZPay', 'WavePay', 'AYAPay', 'KBZ Bank Transfer', 'AYA Bank Transfer', 'Other',
+        ] },
+      ]} />
+      {categories.failed && <RequestError name="categories" retry={categories.retry} />}
+      {departments.failed && <RequestError name="departments" retry={departments.retry} />}
+      {users.failed && <RequestError name="users" retry={users.retry} />}
+      {data && <>
+        <ResultBar count={data.total} total={report.data?.totalExpensesMMK}
+          exportRows={signal => exportExpenses(filters, data.total, signal)} />
+        {report.failed ? <RequestError name="expense totals" retry={report.retry} />
+          : !report.data ? <p className="mb-4 text-sm text-slate-500">Loading totals…</p>
+          : data.total > 0 && <Breakdown summary={report.data} />}
+      </>}
 
       {/* Expense Table */}
       <div className="bg-white rounded-2xl shadow-sm border border-slate-200/60 overflow-hidden">
-        {loading ? (
+        {invalid ? null : list.failed ? <RequestError name="expenses" retry={list.retry} /> : !data ? (
           <div className="p-12 text-center">
             <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary mx-auto"></div>
             <p className="text-slate-500 mt-3 text-sm">Loading expenses...</p>
@@ -266,7 +150,7 @@ const Expenses: React.FC = () => {
           <div className="p-12 text-center">
             <Receipt className="w-12 h-12 text-slate-300 mx-auto mb-3" />
             <p className="text-slate-500 font-medium">No expenses found</p>
-            <p className="text-sm text-slate-400 mt-1">Create your first expense to get started</p>
+            <p className="text-sm text-slate-400 mt-1">Try another search or reset the filters.</p>
           </div>
         ) : (
           <>
@@ -293,7 +177,7 @@ const Expenses: React.FC = () => {
                       onClick={() => navigate(`/expenses/${expense._id}`)}
                     >
                       <td className="px-5 py-3.5 text-slate-600 whitespace-nowrap">
-                        {new Date(expense.date).toLocaleDateString()}
+                        {new Date(expense.date).toLocaleDateString(undefined, { timeZone: 'UTC' })}
                       </td>
                       <td className="px-5 py-3.5 font-medium text-slate-800 max-w-[250px] truncate">
                         {expense.description}
